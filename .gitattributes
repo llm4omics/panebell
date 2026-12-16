@@ -6,3 +6,8 @@
 /docs/index.html export-ignore
 /scripts/check_release.py export-ignore
 /tests export-ignore
+/Sources/CompletionGroups.swift text eol=lf
+/host/panebell-pi.js text eol=lf
+/host/app-activity.cjs text eol=lf
+/host/panebell-opencode.js text eol=lf
+/host/panebell-opencode-v1.js text eol=lf

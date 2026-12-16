@@ -8,6 +8,8 @@ Use the in-memory demo for any published visual. Before publishing, verify the e
 
 Run `python3 -B -m unittest discover -s tests -v` with tmux installed, then build and self-test the app on macOS. Use the neutral project identity for commits intended for the anonymized release branch.
 
+Use a full checkout. The history check verifies UTC author and committer timestamps on new commits. Two original commits retain their recorded offsets. Retired files are accepted only with their reviewed contents in the frozen ancestry recorded in `scripts/check_release.py`. They cannot reappear in the current tree or in new commits. The archive check compares paths, executable bits and file contents with `git archive`.
+
 ```sh
 python3 scripts/check_release.py HEAD --history --write-zip build/PaneBell-source.zip
 python3 scripts/check_release.py HEAD --history --verify-zip build/PaneBell-source.zip

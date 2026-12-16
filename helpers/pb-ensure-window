@@ -1,0 +1,121 @@
+#!/usr/bin/env python3
+"""Ensure an on-demand tmux window exists on remote host and optionally switch a grouped Mac view."""
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+import subprocess
+import sys
+
+SESSION_RE = re.compile(r"^[A-Za-z0-9_-]+$")
+NAME_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
+SSH_CMD = [str(Path(__file__).resolve().with_name("pb-connection")), "rpc", "remote_ensure_window.py"]
+
+
+def usage_error(msg: str) -> int:
+    sys.stderr.write(msg + "\n")
+    return 64
+
+
+def parse_cli(argv: list[str]) -> tuple[dict[str, object] | None, bool, int]:
+    if len(argv) < 4:
+        return None, False, usage_error(
+            "usage: pb-ensure-window session preferred-index window-name working-directory "
+            "[--preset-id ID] [--view-session VIEW] [--always-new] [--overflow-min N] "
+            "[--ensure-helper PATH] [--by-directory] [--original-pane KEY] [--selected-pane KEY] [--json]"
+        )
+    session, pref_raw, window_name, working_directory = argv[:4]
+    if not SESSION_RE.fullmatch(session):
+        return None, False, usage_error(f"Invalid remote tmux session name: {session}")
+    if not pref_raw.isdigit():
+        return None, False, usage_error(f"Invalid preferred tmux window index: {pref_raw}")
+    if not NAME_RE.fullmatch(window_name):
+        return None, False, usage_error(f"Invalid remote tmux window name: {window_name}")
+    if not (working_directory.startswith("/") or working_directory.startswith("~/") or working_directory == "~") or "\0" in working_directory or "\n" in working_directory:
+        return None, False, usage_error(f"Invalid remote working directory: {working_directory}")
+
+    payload: dict[str, object] = {
+        "session": session,
+        "preferred_index": int(pref_raw),
+        "window_name": window_name,
+        "working_directory": working_directory,
+        "preset_id": "",
+        "view_session": "",
+        "always_new": False,
+        "overflow_min": 20,
+        "ensure_helper": "",
+    }
+    as_json = False
+    i = 4
+    while i < len(argv):
+        arg = argv[i]
+        if arg == "--json":
+            as_json = True
+            i += 1
+        elif arg in ("--by-directory", "--exact-pane"):
+            payload[arg[2:].replace("-", "_")] = True
+            i += 1
+        elif arg in ("--original-pane", "--selected-pane"):
+            if i + 1 >= len(argv) or not re.fullmatch(r"tmux:[0-9]+:%[0-9]+:[0-9]+", argv[i + 1]):
+                return None, False, usage_error(f"Invalid pane identity for {arg}")
+            payload[arg[2:].replace("-", "_")] = argv[i + 1]
+            i += 2
+        elif arg == "--always-new":
+            payload["always_new"] = True
+            i += 1
+        elif arg in ("--preset-id", "--view-session", "--overflow-min", "--ensure-helper"):
+            if i + 1 >= len(argv):
+                return None, False, usage_error(f"Missing value for {arg}")
+            val = argv[i + 1]
+            if arg == "--preset-id":
+                if not re.fullmatch(r"[A-Za-z0-9_:.-]+", val):
+                    return None, False, usage_error(f"Invalid preset id: {val}")
+                payload["preset_id"] = val
+            elif arg == "--view-session":
+                if not SESSION_RE.fullmatch(val):
+                    return None, False, usage_error(f"Invalid view session name: {val}")
+                payload["view_session"] = val
+            elif arg == "--overflow-min":
+                if not val.isdigit():
+                    return None, False, usage_error(f"Invalid overflow min: {val}")
+                payload["overflow_min"] = int(val)
+            elif arg == "--ensure-helper":
+                if not val.startswith("/") or "\0" in val or "\n" in val:
+                    return None, False, usage_error(f"Invalid ensure helper: {val}")
+                payload["ensure_helper"] = val
+            i += 2
+        else:
+            return None, False, usage_error(f"Unknown argument: {arg}")
+    return payload, as_json, 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    payload, as_json, err = parse_cli(sys.argv[1:] if argv is None else argv)
+    if err != 0 or payload is None:
+        return err
+    proc = subprocess.run(
+        SSH_CMD,
+        input=json.dumps(payload, ensure_ascii=False),
+        text=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    if proc.returncode != 0:
+        if proc.stderr:
+            sys.stderr.write(proc.stderr)
+        return proc.returncode
+    try:
+        data = json.loads(proc.stdout.strip())
+    except ValueError:
+        sys.stderr.write(proc.stdout or "invalid response from remote ensure helper\n")
+        return 70
+    if as_json:
+        print(json.dumps(data, ensure_ascii=False))
+    else:
+        print(data["view_target"] if payload.get("view_session") else data["base_target"])
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

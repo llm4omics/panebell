@@ -1,0 +1,48 @@
+#!/bin/zsh
+set -euo pipefail
+
+session="${1:?session required}"
+direct=0
+while (( $# > 0 )); do
+  case "$1" in
+    --direct)
+      direct=1
+      shift
+      ;;
+    *)
+      session="$1"
+      shift
+      ;;
+  esac
+done
+
+if [[ -z "$session" || ! "$session" =~ '^[A-Za-z0-9_-]+$' ]]; then
+  print -u2 "Invalid remote tmux session name: $session"
+  exit 64
+fi
+
+if (( direct == 1 )); then
+  view_session="$session"
+  base_session="$session"
+elif [[ "$session" == *__mac* ]]; then
+  view_session="$session"
+  base_session="${session%%__mac*}"
+else
+  base_session="$session"
+  view_session="${session}__mac"
+fi
+
+b64_session="$(printf '%s' "$view_session" | /usr/bin/base64 | /usr/bin/tr -d '\r\n')"
+printf '\033]1337;SetUserVar=panebell_session=%s\007\033]0;%s:\007' "$b64_session" "$view_session"
+
+if [[ "$view_session" == "$base_session" ]]; then
+  exec "${0:A:h}/pb-connection" tty "exec tmux attach-session -t '=$base_session'"
+else
+  exec "${0:A:h}/pb-connection" tty "
+    if ! tmux has-session -t '=$view_session' 2>/dev/null; then
+      tmux new-session -d -t '=$base_session' -s '$view_session'
+    fi
+    tmux set-hook -t '$view_session' client-detached \"if-shell -F '#{==:#{session_attached},0}' 'kill-session -t =$view_session'\"
+    exec tmux attach-session -t '=$view_session'
+  "
+fi

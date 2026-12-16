@@ -1,0 +1,74 @@
+#!/bin/zsh
+set -euo pipefail
+
+target="${1:-}"
+shift || true
+base_session=""
+direct=0
+
+while (( $# > 0 )); do
+  case "$1" in
+    --base-session)
+      base_session="${2:-}"
+      shift 2
+      ;;
+    --direct)
+      direct=1
+      shift
+      ;;
+    *)
+      print -u2 "Unknown option: $1"
+      exit 64
+      ;;
+  esac
+done
+
+if [[ ! "$target" =~ '^[A-Za-z0-9_-]+:[0-9]+(\.[0-9]+)?$' ]]; then
+  print -u2 "Invalid remote tmux target: $target"
+  exit 64
+fi
+
+raw_session="${target%%:*}"
+rest="${target#*:}"
+win_index="${rest%%.*}"
+pane_index=""
+if [[ "$rest" == *.* ]]; then
+  pane_index="${rest#*.}"
+fi
+
+if (( direct == 1 )); then
+  view_session="$raw_session"
+  [[ -z "$base_session" ]] && base_session="$raw_session"
+elif [[ "$raw_session" == *__mac* ]]; then
+  view_session="$raw_session"
+  [[ -z "$base_session" ]] && base_session="${raw_session%%__mac*}"
+else
+  [[ -z "$base_session" ]] && base_session="$raw_session"
+  view_session="${base_session}__mac"
+fi
+
+if [[ ! "$base_session" =~ '^[A-Za-z0-9_-]+$' || ! "$view_session" =~ '^[A-Za-z0-9_-]+$' ]]; then
+  print -u2 "Invalid remote session mapping: base=$base_session view=$view_session"
+  exit 64
+fi
+
+b64_session="$(printf '%s' "$view_session" | /usr/bin/base64 | /usr/bin/tr -d '\r\n')"
+printf '\033]1337;SetUserVar=panebell_session=%s\007\033]0;%s:%s\007' "$b64_session" "$view_session" "$win_index"
+
+if [[ "$view_session" == "$base_session" ]]; then
+  exec "${0:A:h}/pb-connection" tty "
+    tmux select-window -t '=${base_session}:${win_index}'
+    ${pane_index:+tmux select-pane -t '=${base_session}:${win_index}.${pane_index}' || true}
+    exec tmux attach-session -t '=$base_session'
+  "
+else
+  exec "${0:A:h}/pb-connection" tty "
+    if ! tmux has-session -t '=$view_session' 2>/dev/null; then
+      tmux new-session -d -t '=$base_session' -s '$view_session'
+    fi
+    tmux set-hook -t '$view_session' client-detached \"if-shell -F '#{==:#{session_attached},0}' 'kill-session -t =$view_session'\"
+    tmux select-window -t '=${view_session}:${win_index}'
+    ${pane_index:+tmux select-pane -t '=${view_session}:${win_index}.${pane_index}' || true}
+    exec tmux attach-session -t '=$view_session'
+  "
+fi

@@ -65,3 +65,13 @@ jobs:
         run: |
           ./scripts/build.sh
           ./build/PaneBell.app/Contents/MacOS/PaneBell --self-test
+      - name: Exercise the bundled file bridge with system Python
+        run: |
+          export PATH=/usr/bin:/bin:/usr/sbin:/sbin
+          export HOME="$(mktemp -d)"
+          export PANEBELL_CONFIG="$HOME/config.json"
+          export PANEBELL_CONSOLE_PROFILE="$HOME/profile"
+          resource=./build/PaneBell.app/Contents/Resources
+          printf '%s\n' '{"op":"resolve","path":"~"}' |
+            "$resource/helpers/pb-files" --request |
+            /usr/bin/python3 -B -c 'import json, sys; assert json.load(sys.stdin)["kind"] == "directory"'

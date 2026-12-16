@@ -9,41 +9,34 @@
 **PaneBell** puts your local or remote `tmux` projects—and their requests for your attention—in the macOS menu bar. Click a project to jump straight back to its terminal pane. When a batch run or AI coding session finishes while your Mac is asleep or offline, its completion receipt is still waiting when you reconnect.
 
 ```text
-  Menu Bar:  [ PaneBell · 2 ]
-               ├── Waiting for you (1)
-               │     └── Paper Planes          ──▶ Opens exact tmux pane to review & approve
-               ├── Unread completions (1)
-               │     └── Lantern Atlas         ──▶ Durable summary; stays until marked as read
-               ├── Pinned
-               │     └── Paper Planes · sketchbook
-               │           ├── ~/Sandbox/paper-planes
-               │           ├── Open window
-               │           ├── Open side by side
-               │           ├── Unpin
-               │           ├── Open in VS Code
-               │           └── Copy project path
-               ├── Recently opened
-               ├── Projects
-               ├── Live windows (3)
+  Menu Bar:  [ PB · 2 ]
+               ├── ⏳ Waiting / Approval (1)
+               │     └── sketchbook · 10 · paper-planes  ──▶ Opens exact tmux pane (Option-click: side-by-side)
+               ├── ✓ Unread completions (1)
+               │     └── Lantern Atlas                   ──▶ Durable summary; auto-clears if conversation continues
+               ├── Pinned / Recently opened
+               ├── Live sessions (0ms snapshot + badges) ──▶ Terminal, side-by-side, rename, VS Code, Finder, copy path
+               ├── On-demand preset groups + temp tasks  ──▶ GUI preset editor, @preset_id identity, >=20 temp slots
                ├── ─────────────────────────
-               ├── Refresh
-               ├── Open settings…
-               └── Quit
+               ├── Clean idle temporary windows…         ──▶ 4-gate safety check before closing idle shells
+               ├── Manage presets… / Edit sessions…
+               └── Refresh / Quit PaneBell
 ```
 
 ## Why PaneBell?
 
-- **Return to the right pane in one click** — Reuses an existing terminal window for the project or opens a shell in its configured directory. **Open side by side** attaches an independent `tmux` view (`pb-view-…`) so two windows can inspect different panes of the same session without switching each other.
-- **Durable, offline-safe receipts** — Desktop notifications disappear; PaneBell's SQLite inbox on the project host keeps explicit `complete` summaries until you mark them as read, and syncs offline acknowledgements automatically on reconnect.
-- **Honest states, never guessed** — Closing a waiting pane hides its stale prompt without manufacturing a fake completion. Repeated delivery of the same run ID is deduplicated safely.
-- **Observe-only AI agent integrations** — Includes ready-to-use adapters for **Claude Code** (`PermissionRequest` reminders that jump to the exact pane without auto-granting permissions or storing tool arguments) and **Codex CLI** (`agent-turn-complete` receipts), plus a 1-line `emit` CLI for any script or runner.
-- **Zero daemon, zero cloud, zero LLM polling** — Runs natively on macOS (`AppKit`) and talks to your project host over plain `tmux` and your existing OpenSSH config (`ControlMaster`). No background server process, no open ports, no external account, and no model API calls.
+- **Return to the right pane in one click** — Reuses an existing WezTerm tab (via WezTerm CLI IPC, with automatic `Terminal.app` fallback) or creates an on-demand `tmux` window using `@preset_id` identity. **Option-click / Open side by side** attaches an independent grouped `tmux` view (`<session>__mac-…`) so two windows can inspect different panes of the same session without switching each other.
+- **Go straight to the tab** — Switching to a verified WezTerm tab or `tmux` split clears its existing reminder and banner. Other splits keep their reminders. Visiting a pane never grants a permission or answers a question.
+- **Mark a window’s results as read** — Under **✓ 新完成 · 未读**, expand a window or project group and choose the first item to acknowledge all listed results. This covers every split in the selected window. Other windows, questions, approvals and later arrivals stay unread. You can also use the count button in a result’s details. Return still marks just that one result as read.
+- **Live prompts and offline receipts** — PaneBell detects Claude Code permission requests, Codex completions and interactive prompts. You can mark results as read from the menu. When the original conversation continues, the earlier reply reminder clears. Offline acknowledgements sync on reconnect.
+- **On-demand window presets & 4-gate idle cleanup** — Includes a built-in macOS GUI preset editor, rename-safe window management, `>=20` temporary task slot isolation, and a 4-gate idle temporary window cleaner (protects presets, active views, multi-pane windows, and any shell with child processes).
+- **Zero daemon, zero cloud, zero LLM polling** — Runs natively on macOS (`AppKit` + `UserNotifications`, with optional `terminal-notifier` support) and talks to your local or remote `tmux` host over plain `tmux` and OpenSSH (`ControlMaster`). No required background server process, no open ports, and no model API calls.
 
 ## How it works
 
 ```mermaid
 flowchart LR
-    Jobs["tmux Panes (Shell / Claude Code / Codex)"] -->|"panebell.py emit / hook"| Inbox["SQLite Inbox (events.sqlite3)"]
+    Jobs["tmux Panes (Shell / Claude Code / Codex / Pi)"] -->|"panebell.py emit / hook / signal"| Inbox["SQLite Inbox (events.sqlite3)"]
     Mac["macOS Menu Bar (PaneBell.app)"] <-->|"Local or OpenSSH"| Inbox
     Mac -->|"Open / Focus"| Term["Terminal.app / WezTerm / VS Code"]
     Term <-->|"Independent client view"| Jobs
@@ -92,6 +85,8 @@ From a checkout on macOS, run one command to build `PaneBell.app`, install the h
 
 macOS may ask permission to display notifications and control `Terminal.app`. Existing `config.json` entries, Claude hooks, and custom Codex `notify` programs are preserved (untouched pre-setup backups are saved in `~/.local/state/panebell/backups/`). Pass `--claude` or `--codex` to pre-create hooks before first launching those tools.
 
+Keep the SSH alias in one place. A sound-only `connection.json` inherits the destination from `config.json`. If the files disagree, PaneBell stops before opening windows or files. See [choosing a host](docs/setup.md#choosing-a-host).
+
 ### Manual step-by-step install
 
 1. Build and install only the menu bar app (without scanning `tmux` or touching agent configs):
@@ -107,7 +102,7 @@ macOS may ask permission to display notifications and control `Terminal.app`. Ex
 
 ## Send waiting prompts and completion receipts
 
-If you did not run `--setup`, install the single-file helper on your project host (and optionally merge Claude/Codex configs on that host):
+If you did not run `--setup`, install the helper on your project host. The second command optionally merges Claude and Codex settings on that host.
 
 ```sh
 ./scripts/install-host.sh
@@ -137,6 +132,32 @@ python3 "$helper" emit complete palette-001 --name "Paper Planes" --summary "One
 python3 "$helper" emit clear palette-001 --name "Paper Planes"
 ```
 
+## Pi on a tmux host
+
+To opt in, run these commands in the PaneBell source directory **on the machine running Pi**.
+
+```sh
+./scripts/install-host.sh
+python3 "$HOME/.local/lib/panebell/panebell.py" install-pi
+```
+
+Start interactive Pi in tmux, or run `/reload` in an idle Pi session. The [Pi extension](host/panebell-pi.js) tracks blocking extension dialogs and reports success or failure once the run settles. Cancelling a run clears its wait. It sends no prompt, tool input or reply text. See [setup and verification](docs/setup.md#pi-extension).
+
+## Claude Code, OpenCode, DSH and T3 Code
+
+After `./scripts/install-host.sh`, run the commands for the tools you use on that machine.
+
+```sh
+helper="$HOME/.local/lib/panebell/panebell.py"
+python3 "$helper" install-claude
+python3 "$helper" install-opencode  # add --legacy for OpenCode 1
+python3 "$helper" enable-apps dsh t3code
+```
+
+Claude Code and OpenCode report questions, permissions and turn outcomes. For DeepSeek Harness and T3 Code, PaneBell reads local event logs or runtime tables starting at activation. Enable desktop sources separately on the Mac. See the [setup steps and Node requirements](docs/setup.md#agent-and-desktop-notifications).
+
+PaneBell uses silent banners and a menu bar count by default. Long titles and messages scroll together. The controls stay above the Dock and remain visible while you read. Escape keeps the item unread.
+
 ## Integrations & configuration
 
 See **[Settings and integrations](docs/setup.md)** for full setup guides:
@@ -144,7 +165,7 @@ See **[Settings and integrations](docs/setup.md)** for full setup guides:
 - **Remote SSH hosts** — Connect over an `~/.ssh/config` host alias with interactive key-unlock retry.
 - **WezTerm & deliberate focus tracking** — Use WezTerm as your project terminal and optionally load [`examples/wezterm-focus.lua`](examples/wezterm-focus.lua).
 - **Custom launch recipes** — Start specific sessions/directories with a custom command via `~/.config/panebell/recipes.json`.
-- **Claude Code permission reminders** — Configured automatically by `./install.sh --setup`, or merge [`examples/claude-hooks.json`](examples/claude-hooks.json) manually to surface `PermissionRequest` prompts in the menu bar and auto-clear them on resolution.
+- **Claude Code** — `./install.sh --setup` can merge the [observer hooks](examples/claude-hooks.json) automatically. Approvals and answers stay in the original tmux session.
 - **Codex CLI completion receipts** — Configured automatically by `./install.sh --setup` (chaining any existing notifier via `--forward`), or point `notify` at `codex-notify` manually to capture durable `agent-turn-complete` summaries.
 
 ## Verify the local build

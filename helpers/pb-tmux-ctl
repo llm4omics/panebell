@@ -1,0 +1,60 @@
+#!/usr/bin/env python3
+"""Mac CLI wrapper for safe remote remote host tmux window rename and idle temporary window cleanup."""
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+import subprocess
+import sys
+
+SSH_CMD = [str(Path(__file__).resolve().with_name("pb-connection")), "rpc", "remote_tmux_ctl.py"]
+
+
+def rpc(payload: dict[str, object]) -> tuple[dict[str, object], int]:
+    proc = subprocess.run(
+        SSH_CMD,
+        input=json.dumps(payload, ensure_ascii=False),
+        text=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        timeout=12,
+    )
+    if proc.stdout.strip():
+        try:
+            data = json.loads(proc.stdout.strip())
+            return data, 0 if data.get("ok") else 1
+        except ValueError:
+            pass
+    err = proc.stderr.strip() or f"SSH exited {proc.returncode}"
+    return {"ok": False, "error": err}, proc.returncode or 1
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Manage remote host tmux window names and idle temporary windows.")
+    sub = parser.add_subparsers(dest="subcmd", required=True)
+
+    ren = sub.add_parser("rename")
+    ren.add_argument("target")
+    ren.add_argument("new_name")
+
+    sub.add_parser("list-idle-temp")
+
+    cls = sub.add_parser("close-idle-temp")
+    cls.add_argument("window_ids", nargs="+")
+
+    args = parser.parse_args(argv)
+    if args.subcmd == "rename":
+        payload = {"op": "rename", "target": args.target, "new_name": args.new_name}
+    elif args.subcmd == "list-idle-temp":
+        payload = {"op": "list_idle_temp"}
+    else:
+        payload = {"op": "close_idle_temp", "window_ids": args.window_ids}
+
+    res, code = rpc(payload)
+    print(json.dumps(res, ensure_ascii=False))
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main())

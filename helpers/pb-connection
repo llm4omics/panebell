@@ -1,0 +1,84 @@
+#!/usr/bin/env python3
+"""Use one local or SSH destination and authenticated connection across menu actions."""
+import json
+import os
+from pathlib import Path
+import runpy
+import shlex
+import subprocess
+import sys
+from uuid import UUID
+
+
+load_config = runpy.run_path(str(Path(__file__).resolve().parents[1] / "panebell.py"))["helper_config"]
+
+
+def allowed_helpers_json(profile: Path) -> str:
+    presets_file = profile / "presets.json"
+    if not presets_file.is_file():
+        return "[]"
+    manifest = json.loads(presets_file.read_text())
+    helpers = sorted({
+        p["ensure_helper"]
+        for g in manifest.get("groups", [])
+        for p in g.get("presets", [])
+        if p.get("ensure_helper")
+    })
+    return json.dumps(helpers)
+
+
+def main(args):
+    config, profile = load_config()
+    host = config["sshHost"]
+    mode, *rest = args
+
+    if not host:
+        if mode == "unlock":
+            ticket = str(UUID(rest[0])).upper()
+            return subprocess.call(["/usr/bin/open", "-g", "panebell-console://unlocked/" + ticket])
+        if mode == "rpc" and rest in (["remote_tmux_ctl.py"], ["remote_ensure_window.py"], ["remote_reply_activity.py"]):
+            script = Path(__file__).resolve().parents[1] / "host" / rest[0]
+            if rest[0] == "remote_tmux_ctl.py":
+                option = "*"
+            elif rest[0] == "remote_reply_activity.py":
+                option = ""
+            else:
+                option = allowed_helpers_json(profile)
+            os.execv(sys.executable, [sys.executable, "-B", str(script), option])
+        if mode in ("tty", "batch", "login") and len(rest) == 1:
+            os.execv("/bin/sh", ["/bin/sh", "-c", rest[0]])
+        raise ValueError("invalid connection action")
+
+    ssh = [
+        "/usr/bin/ssh", "-o", "ControlMaster=auto", "-o", "ControlPersist=120",
+        "-o", "ControlPath=~/.ssh/panebell-%C", "-o", "ConnectTimeout=6",
+        "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=2",
+    ]
+    if mode == "unlock":
+        ticket = str(UUID(rest[0])).upper()
+        if subprocess.run(ssh + [host, "true"]).returncode:
+            return 255
+        return subprocess.call(["/usr/bin/open", "-g", "panebell-console://unlocked/" + ticket])
+    if mode == "rpc" and rest in (["remote_tmux_ctl.py"], ["remote_ensure_window.py"], ["remote_reply_activity.py"]):
+        code = (Path(__file__).resolve().parents[1] / "host" / rest[0]).read_text()
+        if rest[0] == "remote_tmux_ctl.py":
+            option = "*"
+        elif rest[0] == "remote_reply_activity.py":
+            option = ""
+        else:
+            option = allowed_helpers_json(profile)
+        cmd = ssh + ["-o", "BatchMode=yes", host, shlex.join(["/usr/bin/python3", "-B", "-c", code, option])]
+    elif mode in ("tty", "batch", "login") and len(rest) == 1:
+        options = {"tty": ["-t"], "batch": ["-o", "BatchMode=yes"], "login": []}
+        cmd = ssh + options[mode] + [host, rest[0]]
+    else:
+        raise ValueError("invalid connection action")
+    cmd[-1] = 'export PATH="$PATH:/opt/homebrew/bin:/usr/local/bin"; ' + cmd[-1]
+    os.execv(cmd[0], cmd)
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except (ValueError, TypeError, OSError, KeyError, IndexError) as exc:
+        sys.exit("pb-connection: " + str(exc))

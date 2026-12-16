@@ -1,7 +1,9 @@
 import concurrent.futures
+import importlib.util
 import json
 import os
 from pathlib import Path
+import runpy
 import shlex
 import shutil
 import subprocess
@@ -11,7 +13,17 @@ import time
 import unittest
 from unittest.mock import patch
 
-import panebell as pb
+
+def _load_panebell():
+    source = Path(__file__).resolve().parents[1] / "panebell.py"
+    spec = importlib.util.spec_from_file_location("panebell", source)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["panebell"] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+pb = _load_panebell()
 
 
 class InboxTests(unittest.TestCase):
@@ -40,6 +52,142 @@ class InboxTests(unittest.TestCase):
             pb.emit(dict(event, state=state))
         self.assertEqual(pb.inbox(), [])
 
+    def test_pi_install_opt_in_dry_run_idempotence_and_conflict(self):
+        with patch.dict(os.environ, {"PI_CODING_AGENT_DIR": str(self.base)}):
+            dest = Path(pb.install_pi(dry_run=True)["path"])
+            self.assertFalse(dest.parent.exists())
+            self.assertTrue(pb.install_pi()["changed"])
+            self.assertTrue(dest.is_symlink() and dest.is_file())
+            self.assertFalse(pb.install_pi()["changed"])
+        other = self.base / "other"
+        dest = other / "extensions/panebell-pi.js"
+        dest.parent.mkdir(parents=True)
+        dest.write_text("custom extension")
+        with patch.dict(os.environ, {"PI_CODING_AGENT_DIR": str(other)}), self.assertRaises(ValueError):
+            pb.install_pi()
+        self.assertEqual(dest.read_text(), "custom extension")
+
+    def test_agent_signals_survive_close_and_clear_on_new_work(self):
+        where = {"pane": "81:%4:90", "session": "sketchbook", "path": "/demo"}
+        first = ("pi", "paper-planes")
+        with patch.object(pb, "current_location", return_value=where):
+            pb.agent_signal(*first, "question", "q1")
+            wait, = pb.agent_signals()
+            self.assertEqual((wait["state"], wait["pane"]), ("question", "tmux:81:%4:90"))
+            self.assertNotIn("paper-planes", str(wait))
+            pb.agent_signal(*first, "working", "continue")
+            pb.agent_signal(*first, "done", "finish")
+            ready, = pb.agent_signals()
+            pb.agent_signal(*first, "done", "finish")
+            self.assertEqual(pb.agent_signals(), [ready])
+            pb.agent_signal(*first, "closed", "exit")
+            closed, = pb.agent_signals()
+            self.assertEqual((closed["state"], closed["pane"], closed["event"]), ("done", "", "finish"))
+            pb.agent_signal(*first, "ready", "reload")
+            restored, = pb.agent_signals()
+            self.assertEqual((restored["event"], restored["stamp"]), (ready["event"], ready["stamp"]))
+            pb.agent_signal(*first, "working", "next")
+            self.assertEqual([r["state"] for r in pb.agent_signals()], ["working"])
+            pb.agent_signal("another", "paper-planes", "error", "fault")
+            self.assertEqual(len(pb.agent_signals()), 2)
+            self.assertEqual(pb.agent_signals()[0]["state"], "error")
+
+    def test_claude_uses_explicit_lifecycle_and_resolves_the_matching_prompt(self):
+        common = {"session_id": "sketchbook", "tool_input": {"x": "never persist this"},
+                  "last_assistant_message": "no content", "tool_name": "AskUserQuestion", "tool_use_id": "q1"}
+        def feed(kind, **kw):
+            pb.claude_hook(dict(common, hook_event_name=kind, **kw))
+            return pb.agent_signals()[0]
+        with patch.object(pb, "current_location", return_value={"pane": "8:%1:22"}), \
+             patch.object(pb, "claude_owner", return_value=os.getpid()):
+            self.assertEqual(feed("SessionStart")["state"], "ready")
+            self.assertEqual(feed("UserPromptSubmit")["state"], "working")
+            wait = feed("PreToolUse")
+            self.assertEqual(wait["state"], "question")
+            self.assertEqual(feed("PermissionRequest"), wait)
+            self.assertEqual(feed("PermissionRequest", tool_use_id=None), wait)
+            self.assertEqual(feed("PostToolUse", tool_use_id="unrelated"), wait)
+            self.assertEqual(feed("PostToolUse", tool_input={"answers": ["example"]})["state"], "working")
+            first = feed("PermissionRequest", tool_name="Read", tool_use_id=None)
+            self.assertEqual(first["state"], "permission")
+            self.assertEqual(feed("PermissionRequest", tool_name="Write", tool_use_id="w1"), first)
+            second = feed("PostToolUseFailure", tool_name="Read", tool_use_id="r1")
+            self.assertEqual(second["state"], "permission")
+            self.assertNotEqual(second["event"], first["event"])
+            self.assertEqual(feed("PostToolUse", tool_name="Write", tool_use_id="w1")["state"], "working")
+            self.assertEqual(feed("Elicitation")["state"], "question")
+            self.assertEqual(feed("ElicitationResult")["state"], "working")
+            result = feed("Stop")
+            self.assertEqual(result["state"], "done")
+            self.assertEqual(feed("Stop"), result)
+            self.assertEqual(feed("UserPromptSubmit", agent_id="worker"), result)
+            self.assertEqual(feed("UserPromptSubmit")["state"], "working")
+            failed = feed("StopFailure")
+            self.assertEqual(failed["state"], "error")
+            ended = feed("SessionEnd")
+            self.assertEqual((ended["state"], ended["event"], ended["pane"]), ("error", failed["event"], ""))
+        data = (self.base / "events.sqlite3").read_bytes()
+        for text in (b"never persist this", b"no content", b"sketchbook"):
+            self.assertNotIn(text, data)
+
+    def test_claude_install_is_scoped_and_preserves_existing_hooks(self):
+        conf = self.base / "settings.json"
+        existing = {"permissions": {"allow": []}, "hooks": {"Stop": [{"hooks": [
+            {"type": "command", "command": "echo existing-audit"}]}]}}
+        conf.write_text(json.dumps(existing))
+        with patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(self.base)}):
+            self.assertTrue(pb.install_claude(True)["changed"])
+            self.assertEqual(json.loads(conf.read_text()), existing)
+            self.assertTrue(pb.install_claude()["changed"])
+            self.assertFalse(pb.install_claude()["changed"])
+        after = json.loads(conf.read_text())
+        self.assertEqual(after["permissions"], existing["permissions"])
+        self.assertEqual(after["hooks"]["Stop"][0], existing["hooks"]["Stop"][0])
+        self.assertEqual(after["hooks"]["PreToolUse"][0]["matcher"], "^AskUserQuestion$")
+        backup = self.base / "backups/claude-settings.json.bak"
+        self.assertEqual(json.loads(backup.read_text()), existing)
+        self.assertEqual(backup.stat().st_mode & 0o777, 0o600)
+
+    def test_agent_signal_unbound_wait_and_stale_owner_are_inert(self):
+        with patch.object(pb, "current_location", return_value={}):
+            pb.agent_signal("pi", "plane", "question", "lost")
+            self.assertEqual(pb.agent_signals(), [])
+        with patch.object(pb, "current_location", return_value={"pane": "81:%4:90"}):
+            pb.agent_signal("pi", "plane", "permission", "prompt")
+            with patch("os.kill", side_effect=ProcessLookupError):
+                row, = pb.agent_signals()
+                self.assertEqual(row["pane"], "")
+            pb.agent_signal("pi", "second", "ready", "new-session")
+            rows = pb.agent_signals()
+            self.assertEqual([(r["state"], r["pane"]) for r in rows if r["pane"]],
+                             [("ready", "tmux:81:%4:90")])
+            for bad in (("bad/tool", "a", "done", "id"), ("pi", "", "ready", "id"),
+                        ("pi", "a", "unknown", "id"), ("pi", "a", "error", "with space")):
+                with self.assertRaises(ValueError):
+                    pb.agent_signal(*bad)
+
+    def test_unavailable_optional_signals_leave_other_receipts_intact(self):
+        pb.emit({"id": "flight", "state": "complete"})
+        with pb.database() as db:
+            db.execute("CREATE TABLE agent_signals_v1(other_column TEXT)")
+        self.assertIsNone(pb.agent_signals())
+        self.assertEqual([event["id"] for event in pb.inbox()], ["flight"])
+
+    def test_console_snapshot_excludes_old_prompts_after_a_redraw(self):
+        record = "sketch\t3\t0\t90:%5:500\t0\tpaper\t/project/paper\tcodex\t1\t100\n"
+
+        def read(command, *args, **kwargs):
+            if command == "list-panes":
+                return subprocess.CompletedProcess(args, 0, record, "")
+            self.assertEqual(command, "capture-pane")
+            history = "? 1 question\nshift+← to answer\n" if "-S" in args else ""
+            return subprocess.CompletedProcess(args, 0, history + "Finished.\n›\n? for shortcuts\n", "")
+
+        with patch.object(pb, "tmux", side_effect=read):
+            pane, = pb.console_snapshot()["panes"]
+        self.assertEqual(pane["state"], "waiting_input")
+        self.assertEqual(pane["tail"], ["Finished.", "›", "? for shortcuts"])
+
     def test_opt_in_codex_callback(self):
         env = dict(os.environ, PANEBELL_STATE_DIR=str(self.base))
         env.pop("TMUX", None)
@@ -64,6 +212,121 @@ class InboxTests(unittest.TestCase):
 
 
 @unittest.skipUnless(shutil.which("tmux"), "requires tmux")
+class ConnectionTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name).resolve()
+        self.cfg = self.home / "config.json"
+        self.profile = self.home / "profile"
+        self.profile.mkdir()
+        self.conn = self.profile / "connection.json"
+        self.state = self.home / "state"
+        self.root = Path(pb.__file__).parent
+        env = patch.dict(os.environ, HOME=str(self.home), PANEBELL_CONFIG=str(self.cfg),
+                         PANEBELL_CONSOLE_PROFILE=str(self.profile), PANEBELL_STATE_DIR=str(self.state))
+        env.start()
+        self.addCleanup(env.stop)
+        os.environ.pop("PANEBELL_EXPECTED_HOST", None)
+        for name, value in (("CONFIG", self.cfg), ("BASE", self.state)):
+            change = patch.object(pb, name, value)
+            change.start()
+            self.addCleanup(change.stop)
+        self.rpc, self.term, self.files = [
+            runpy.run_path(str(self.root / "helpers" / ("pb-" + name))) for name in ("connection", "terminal", "files")
+        ]
+
+    def test_sounds_only_and_profile_only_preserve_one_destination(self):
+        for base, profile in [
+            (None, {"ssh_host": "studio-box"}),
+            ({"sshHost": "studio-box"}, {"notification_sound": True}),
+            ({"ssh_host": "studio-box"}, {"sshHost": "studio-box"}),
+        ]:
+            with self.subTest(base=base, profile=profile):
+                if base is not None:
+                    self.cfg.write_text(json.dumps(base))
+                self.conn.write_text(json.dumps(profile))
+                self.assertEqual(pb.host(pb.config()), "studio-box")
+                cli = subprocess.check_output([sys.executable, "-B", pb.__file__, "connection"], text=True)
+                menu = json.loads(cli)
+                self.assertEqual(menu["ssh_host"], "studio-box")
+                self.assertEqual(menu.get("notification_sound"), profile.get("notification_sound"))
+                self.assertEqual(self.term["paired_host"](), "studio-box")
+                self.assertEqual(self.files["load_config"]()[0]["sshHost"], "studio-box")
+                with patch("os.execv", side_effect=SystemExit) as execute, self.assertRaises(SystemExit):
+                    self.rpc["main"](["rpc", "remote_tmux_ctl.py"])
+                self.assertEqual(execute.call_args.args[1][-2], "studio-box")
+                self.assertIn("/opt/homebrew/bin", execute.call_args.args[1][-1])
+
+    def test_conflicts_and_invalid_aliases_block_every_action_before_io(self):
+        self.cfg.write_text('{"sshHost":"studio-box"}')
+        for other in ("other-box", "", "-invalid", None):
+            with self.subTest(other=other), patch("os.execv") as execute, patch("subprocess.run") as run:
+                self.conn.write_text(json.dumps({"ssh_host": other, "notification_sound": True}))
+                for operation in (pb.config, self.term["paired_host"], lambda: self.files["handle"]({"op": "open"}),
+                                  lambda: self.rpc["main"](["rpc", "remote_ensure_window.py"])):
+                    with self.assertRaises(ValueError):
+                        operation()
+                with self.assertRaises(ValueError):
+                    pb.run_setup(pb.argparse.Namespace(config="", helper_path="", ssh_host=None, host_only=False))
+                execute.assert_not_called()
+                run.assert_not_called()
+                self.assertEqual(self.cfg.read_text(), '{"sshHost":"studio-box"}')
+        with self.assertRaisesRegex(ValueError, "Conflicting"):
+            pb.host({"ssh_host": "", "sshHost": "studio-box"})
+        self.conn.write_text("{}")
+        os.environ["PANEBELL_EXPECTED_HOST"] = ""
+        with self.assertRaisesRegex(ValueError, "Relaunch"):
+            self.rpc["load_config"]()
+        self.conn.write_text("invalid")
+        with self.assertRaises(ValueError):
+            pb.config()
+
+    def test_installer_checks_destination_before_creating_or_replacing_files(self):
+        self.cfg.write_text('{"sshHost":"studio-box"}')
+        self.conn.write_text('{"ssh_host":"other-box"}')
+        for args in ([], ["--setup"]):
+            result = subprocess.run([self.root / "install.sh", *args], capture_output=True, text=True,
+                                    env=dict(os.environ, PANEBELL_APPS_DIR=str(self.home / "Applications")))
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("Conflicting SSH destinations", result.stderr)
+            self.assertFalse((self.home / "Applications").exists())
+        self.conn.write_text('{"notification_sound":true,"remoteHelper":"/opt/lantern/worker.py"}')
+        inputs = pb.setup_inputs(pb.argparse.Namespace(config="", host_only=False, ssh_host=None))
+        self.assertEqual(inputs[2:], ("studio-box", "/opt/lantern/worker.py"))
+
+    def test_system_python_file_helper_and_minimal_path(self):
+        self.conn.write_text('{"notification_sound":true}')
+        os.environ["PATH"] = "/usr/bin:/bin:/usr/sbin:/sbin"
+        pb.ensure_tool_path()
+        pb.ensure_tool_path()
+        self.assertEqual(os.environ["PATH"].split(":"),
+                         ["/usr/bin", "/bin", "/usr/sbin", "/sbin", "/opt/homebrew/bin", "/usr/local/bin"])
+        cmd = [sys.executable, "-B", str(self.root / "helpers/pb-files"), "--request"]
+        result = subprocess.run(cmd, input=json.dumps(dict(op="resolve", path=str(self.home))),
+                                text=True, capture_output=True, check=True)
+        self.assertEqual(json.loads(result.stdout)["kind"], "directory")
+
+    def test_setup_preserves_first_backup_even_with_zero_projects(self):
+        original = b'{"ssh_host":"studio-box","projects":[],"terminal":"wezterm"}\n'
+        self.cfg.write_bytes(original)
+        backup = self.state / "backups/config.json.bak"
+        args = pb.argparse.Namespace(config="", helper_path="", ssh_host="", host_only=False,
+                                     dry_run=True, claude=False, codex=False, claude_settings="", codex_config="")
+        with patch.object(pb, "safe_panes", return_value=[]):
+            self.assertTrue(pb.run_setup(args)["config"]["changed"])
+            self.assertFalse(backup.exists())
+            args.dry_run = False
+            self.assertTrue(pb.run_setup(args)["config"]["changed"])
+            self.assertEqual(backup.read_bytes(), original)
+            self.assertEqual(json.loads(self.cfg.read_text()), dict(sshHost="", projects=[], terminal="wezterm"))
+            self.assertFalse(pb.run_setup(args)["config"]["changed"])
+            args.ssh_host = "studio-box"
+            with patch("subprocess.run", return_value=subprocess.CompletedProcess([], 0, '{"live_panes":[]}')):
+                self.assertTrue(pb.run_setup(args)["config"]["changed"])
+            self.assertEqual(backup.read_bytes(), original)
+
+
 class WindowTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -76,7 +339,8 @@ class WindowTests(unittest.TestCase):
         wrapper = self.fake / "tmux"
         wrapper.write_text("#!/bin/sh\nexec "+shlex.quote(binary)+" -f /dev/null -S "+shlex.quote(self.sock)+' "$@"\n')
         wrapper.chmod(0o755)
-        env = patch.dict(os.environ, {"PATH":str(self.fake)+":"+os.environ["PATH"],"TMUX":""})
+        env = patch.dict(os.environ, {"PATH":str(self.fake)+":"+os.environ["PATH"],"TMUX":"",
+                                     "PANEBELL_CONSOLE_PROFILE": str(self.base / "profile")})
         env.start()
         self.addCleanup(env.stop)
         state = patch.object(pb, "BASE", self.base / "state")
@@ -94,6 +358,55 @@ class WindowTests(unittest.TestCase):
 
     def open(self, **args):
         return pb.dispatch(dict(self.req, **args))
+
+    def test_directory_shortcuts_lock_fresh_home_and_reuse_real_path(self):
+        home = self.base / "fresh"
+        home.mkdir()
+        env = dict(os.environ, HOME=str(home), PANEBELL_CONFIG=str(home / "config.json"),
+                   XDG_RUNTIME_DIR=str(home / "missing"))
+        helper = Path(pb.__file__).parent / "helpers/pb-ensure-window"
+        alias = self.base / "folding"
+        alias.symlink_to(self.a, target_is_directory=True)
+
+        def open_project(folder, *options):
+            args = [str(helper), "sketchbook", "1", "fold", str(folder), "--by-directory", "--json", *options]
+            return json.loads(subprocess.check_output(args, env=env, text=True))
+
+        with concurrent.futures.ThreadPoolExecutor(2) as pool:
+            results = list(pool.map(open_project, (self.a, alias)))
+        self.assertEqual(sorted(row["created_window"] for row in results), [False, True])
+        self.assertEqual(results[0]["pane_key"], results[1]["pane_key"])
+        self.assertEqual((home / ".cache").stat().st_mode & 0o777, 0o700)
+        self.assertEqual((home / ".cache/panebell-open.lock").stat().st_mode & 0o777, 0o600)
+        runtime = home / "run"
+        runtime.mkdir(mode=0o700)
+        env["XDG_RUNTIME_DIR"] = str(runtime)
+        sibling = open_project(self.b)
+        self.assertTrue(sibling["created_window"])
+        self.assertTrue((runtime / "panebell-open.lock").is_file())
+        selected = open_project(alias, "--selected-pane", sibling["pane_key"], "--exact-pane")
+        self.assertEqual(selected["pane_key"], sibling["pane_key"])
+        self.assertFalse(selected["created_window"])
+
+    def test_setup_and_snapshots_ignore_all_private_views(self):
+        pb.tmux("new-session", "-d", "-s", "sketchbook", "-c", str(self.a))
+        pb.tmux("kill-session", "-t", "=anchor")
+        for name in ("sketchbook__mac", "sketchbook__mac-side", "pb-view-demo"):
+            pb.tmux("new-session", "-d", "-t", "sketchbook", "-s", name)
+        for request in (dict(action="snapshot"), dict(action="console_snapshot"),
+                        dict(action="console_snapshot", protocol_version=1)):
+            live = pb.dispatch(request)["panes"]
+            self.assertEqual([p["session"] for p in live], ["sketchbook"])
+        cfg = self.base / "config.json"
+        cmd = [sys.executable, "-B", pb.__file__, "setup", "--config", str(cfg), "--no-claude", "--no-codex", "--json"]
+        for flags in (["--dry-run"], []):
+            out = subprocess.check_output(cmd + flags, text=True, env=dict(os.environ, HOME=str(self.base)))
+            self.assertEqual([p["session"] for p in json.loads(out)["config"]["added_projects"]], ["sketchbook"])
+        self.assertEqual([p["session"] for p in json.loads(cfg.read_text())["projects"]], ["sketchbook"])
+        old = [dict(session="sketchbook__mac", path=str(self.a))]
+        merged, added = pb.discover_projects(old + [dict(session="sketchbook__mac-side", path=str(self.b))],
+                                             old, prefer_tilde=False)
+        self.assertEqual((merged, added), (old, []))
 
     def test_route_by_identity_or_directory(self):
         first = self.open()["pane"]
@@ -303,6 +616,9 @@ class WindowTests(unittest.TestCase):
         fake_ssh.chmod(0o755)
 
         mac_cfg = self.base / "mac_home/.config/panebell/config.json"
+        mac_cfg.parent.mkdir(parents=True)
+        original = b'{"sshHost":"","terminal":"wezterm","projects":[]}\n'
+        mac_cfg.write_bytes(original)
         with patch.object(pb, "SSH", [str(fake_ssh)]):
             ns = pb.argparse.Namespace(
                 config=str(mac_cfg),
@@ -318,6 +634,7 @@ class WindowTests(unittest.TestCase):
             )
             rep = pb.run_setup(ns)
         self.assertEqual(rep["ssh_host"], "studio-box")
+        self.assertEqual((pb.BASE / "backups/config.json.bak").read_bytes(), original)
         saved_mac = json.loads(mac_cfg.read_text())
         self.assertEqual(saved_mac["sshHost"], "studio-box")
         self.assertEqual(saved_mac["projects"], [
@@ -359,6 +676,23 @@ class WindowTests(unittest.TestCase):
         self.assertTrue(any(p["path"] == "~/Sandbox/origami" for p in local_cfg["projects"]))
         self.assertTrue((local_home / ".claude/settings.json").is_file())
         self.assertTrue((local_home / ".codex/config.toml").is_file())
+
+    def test_console_snapshot_captures_tail_and_overlays_events(self):
+        pane = self.open()["pane"]
+        pb.emit(dict(id="wait-1", state="waiting", name="Paper Planes", summary="Approve build?",
+                     session="sketch", path=str(self.a), pane=pane["key"]))
+        pb.emit(dict(id="done-1", state="complete", name="Lantern Atlas", summary="3 entries checked.",
+                     session="sketch", path=str(self.a), pane=pane["key"]))
+        snap = pb.dispatch({"action": "console_snapshot"})
+        self.assertTrue(snap["ok"])
+        matched = next(p for p in snap["panes"] if p["key"] == pane["key"])
+        self.assertEqual(matched["state"], "waiting")
+        self.assertEqual(matched["summary"], "Approve build?")
+        self.assertEqual(matched["task_id"], "tmux:" + pane["key"])
+        self.assertEqual([c["id"] for c in snap["standalone_completions"]], ["done-1"])
+        pb.dispatch({"action": "read", "id": "done-1"})
+        snap2 = pb.dispatch({"action": "console_snapshot"})
+        self.assertEqual(snap2["standalone_completions"], [])
 
 
 if __name__ == "__main__":

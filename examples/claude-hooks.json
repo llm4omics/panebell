@@ -1,11 +1,46 @@
 {
   "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "exec python3 -B \"$HOME/.local/lib/panebell/panebell.py\" claude-hook",
+            "timeout": 4
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "exec python3 -B \"$HOME/.local/lib/panebell/panebell.py\" claude-hook",
+            "timeout": 4
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "exec python3 -B \"$HOME/.local/lib/panebell/panebell.py\" claude-hook",
+            "timeout": 4
+          }
+        ],
+        "matcher": "^AskUserQuestion$"
+      }
+    ],
     "PermissionRequest": [
       {
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"$HOME/.local/lib/panebell/panebell.py\" claude-hook"
+            "command": "exec python3 -B \"$HOME/.local/lib/panebell/panebell.py\" claude-hook",
+            "timeout": 4
           }
         ]
       }
@@ -15,7 +50,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"$HOME/.local/lib/panebell/panebell.py\" claude-hook"
+            "command": "exec python3 -B \"$HOME/.local/lib/panebell/panebell.py\" claude-hook",
+            "timeout": 4
           }
         ]
       }
@@ -25,7 +61,30 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"$HOME/.local/lib/panebell/panebell.py\" claude-hook"
+            "command": "exec python3 -B \"$HOME/.local/lib/panebell/panebell.py\" claude-hook",
+            "timeout": 4
+          }
+        ]
+      }
+    ],
+    "Elicitation": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "exec python3 -B \"$HOME/.local/lib/panebell/panebell.py\" claude-hook",
+            "timeout": 4
+          }
+        ]
+      }
+    ],
+    "ElicitationResult": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "exec python3 -B \"$HOME/.local/lib/panebell/panebell.py\" claude-hook",
+            "timeout": 4
           }
         ]
       }
@@ -35,7 +94,19 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"$HOME/.local/lib/panebell/panebell.py\" claude-hook"
+            "command": "exec python3 -B \"$HOME/.local/lib/panebell/panebell.py\" claude-hook",
+            "timeout": 4
+          }
+        ]
+      }
+    ],
+    "StopFailure": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "exec python3 -B \"$HOME/.local/lib/panebell/panebell.py\" claude-hook",
+            "timeout": 4
           }
         ]
       }
@@ -45,7 +116,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"$HOME/.local/lib/panebell/panebell.py\" claude-hook"
+            "command": "exec python3 -B \"$HOME/.local/lib/panebell/panebell.py\" claude-hook",
+            "timeout": 4
           }
         ]
       }

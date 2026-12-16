@@ -6,23 +6,26 @@
 
 **[English](README.md) · [简体中文](README.zh-CN.md) · [在线交互演示](https://llm4omics.github.io/panebell/)**
 
-**PaneBell** 是一个原生 macOS 菜单栏工具，用来按需打开本机或远程 SSH 主机上的 `tmux` 项目，并把**待人工确认事项**与**未读完成回执**留在菜单栏里。点一下即可回到对应终端窗格；即使任务在 Mac 合盖或断网期间跑完，重连后结果依然保留在未读列表中，直到你主动标为已读。
+**PaneBell** 是一个原生 macOS 菜单栏工具，用来按需打开本机或远程 SSH 主机上的 `tmux` 项目，并把**待人工确认事项**与**未读完成回执**留在菜单栏里。点一下即可回到对应终端窗格。即使任务在 Mac 合盖或断网期间跑完，重连后也能查看未读结果。
 
 ```text
-  菜单栏:  [ PaneBell · 2 ]
-             ├── Waiting for you (1)      ──▶ 待确认/待授权事项，点击直达原 tmux 窗格
-             ├── Unread completions (1)   ──▶ 持久化完成摘要，断线可补收，未读不丢失
-             ├── Pinned / Recently opened ──▶ 置顶快捷入口与最近主动打开的 8 个项目
-             ├── Projects                 ──▶ 按配置目录复用已有窗格或新建会话窗口
-             └── Live windows (3)         ──▶ 实时列出主机活跃窗格，支持并排独立视图
+  菜单栏:  [ PB · 2 ]
+             ├── ⏳ 待授权 / 待拍板 (1)   ──▶ 权限确认、提问与满意度调查弹窗，点击直达原窗格（⌥ 并排打开）
+             ├── ✓ 新完成 · 未读 (1)      ──▶ 持久化完成摘要，断线可补收，继续对话后自动撤下
+             ├── 已固定 / 最近打开        ──▶ 置顶快捷入口与最近主动打开的 8 个项目
+             ├── 实时会话与目录菜单       ──▶ 切窗格、重命名、VS Code Remote-SSH、Finder、复制路径
+             ├── 按需预设与临时任务       ──▶ 内置 GUI 预设编辑器、@preset_id 防漂移、≥20 临时任务池
+             └── 清理空闲临时窗口…        ──▶ 四重安全门禁确认后再回收纯空闲临时 Shell 窗口
 ```
 
 ## 核心特点
 
-- **一键回到正确窗格，多窗互不抢焦点**：按项目目录匹配或复用终端窗口；选择 **Open side by side** 可创建独立 `tmux` 视图（`pb-view-…`），两个窗口查看同一会话的不同窗格互不干扰。
-- **断线不丢回执，状态诚实不臆测**：结果摘要保存在项目主机的 SQLite 收件箱（`~/.local/state/panebell/events.sqlite3`），Mac 离线已读确认会在重连后自动同步；关闭等待中的窗格会自动隐藏过期提醒，绝不把“进程退出/空闲”伪造为任务成功。
-- **仅观察、不越权的 AI 工具链集成**：内置 **Claude Code** 权限提醒钩子（仅提示工具名并定位窗格，不自动放行权限、不落盘命令参数）与 **Codex CLI** 回合完成回执适配，也可通过一行 `emit` 命令接入任意批处理脚本。
-- **零常驻服务端、零云账号、零模型轮询**：直接复用系统 OpenSSH 与 `tmux`，日常状态同步均为普通本地/SSH 命令，不开放端口，不消耗任何模型 Token。
+- **一键回到正确窗格，多窗互不抢焦点**：优先通过 WezTerm CLI IPC 精确聚焦已有标签页（自动兜底 `Terminal.app`），按住 `⌥ Option` 或选择并排打开可创建独立分组视图（`<session>__mac-…`），同会话双窗分屏互不干扰。
+- **直接进入终端就能消除提醒**。切到 WezTerm 标签页或 `tmux` 分屏时，PaneBell 核对连接和当前窗格，撤下对应的旧提醒和横幅。其他分屏仍保留未读。查看提醒不会替你批准或回答。
+- **一键确认同一窗口的完成提醒**。在 **PB → ✓ 新完成 · 未读** 展开窗口或项目组，点击第一项即可确认列出的全部完成提醒。窗口包含它的所有分屏。也可以在任一条详情中点击带条数的按钮，按回车则只确认当前一条。其他窗口、待授权、待回答和新到的提醒都会保留。
+- **权限、提问与完成提醒**。结合 Claude Code、Codex 等工具的事件与终端画面检测。已在前台查看的分屏会静默处理等待横幅，停留期间新来的提醒仍计入角标，继续同一对话后会撤下旧回复提醒。
+- **按需预设管理与四重门禁临时窗清理**：内置 macOS 原生 GUI「管理按需窗口…」预设编辑器、`@preset_id` 改名不丢身份、窗口重命名与四重安全门禁空闲临时窗口清理（自动保护预设窗口、活跃视图、多窗格和含子进程窗口）。
+- **零常驻服务端、零云账号、零模型轮询**：原生 `AppKit` + `UserNotifications`（可选 `terminal-notifier`），直接复用系统 OpenSSH（`ControlMaster`）与 `tmux`，支持本机 Mac 或远程 SSH 主机开箱即用，不开放端口，不消耗模型 Token。
 
 ## 30 秒免配置体验
 
@@ -58,6 +61,8 @@
 
 向导会自动跳过裸 `$HOME` 与根目录窗格、保留已有项目配置，并在 `~/.local/state/panebell/backups/` 保存修改前的原始配置备份（未检测到 `~/.claude` 或 `~/.codex` 时默认跳过，可追加 `--claude` / `--codex` 显式写入）。
 
+建议仅在 `~/.config/panebell/config.json` 设置 `sshHost`。只在 `connection.json` 开启提示音时，窗口、终端和文件操作仍沿用该主机。若两处指定不同目标（包括一处显式留空），请统一设置后重新启动。详见[主机选择](docs/setup.md#choosing-a-host)。
+
 ### 分步手工安装与自定义事件上报
 
 1. **仅编译安装菜单栏应用（不自动扫描或改写 Agent 配置）**：
@@ -78,6 +83,36 @@
    python3 "$helper" emit waiting palette-001 --name "Paper Planes" --summary "Check the colour list?"
    python3 "$helper" emit complete palette-001 --name "Paper Planes" --summary "One duplicate colour."
    ```
+
+## Pi 交互提醒
+
+在运行 Pi 的主机上，从 PaneBell 源码目录执行以下命令。
+
+```sh
+./scripts/install-host.sh
+python3 "$HOME/.local/lib/panebell/panebell.py" install-pi
+```
+
+在 tmux 中打开 Pi，已有的空闲会话可输入 `/reload`。扩展会提醒你处理 Pi 扩展的确认框和问题，在重试及排队请求结束后通知成功或失败。取消运行会清除等待状态。扩展只报告状态与定位信息，不传送对话或命令正文。详见[接入与验证](docs/setup.md#pi-extension)。
+
+## Claude Code、OpenCode、DSH 与 T3 Code
+
+在运行工具的机器上执行 `./scripts/install-host.sh`，再按需运行对应命令。
+
+```sh
+helper="$HOME/.local/lib/panebell/panebell.py"
+python3 "$helper" install-claude
+python3 "$helper" install-opencode  # OpenCode 1 需加 --legacy
+python3 "$helper" enable-apps dsh t3code
+```
+
+Claude Code 和 OpenCode 会报告提问、待授权、完成与失败。遇到需要决定的操作，回到原会话处理。DeepSeek Harness 和 T3 Code 从启用时开始只读本机记录。使用 Mac 桌面版时，也在 Mac 执行下方命令。可只写其中一个工具名。需要支持 SQLite 和 Zstandard 的 Node.js 22.15 或更高版本。
+
+```sh
+python3 "$HOME/Applications/PaneBell.app/Contents/Resources/panebell.py" enable-apps dsh t3code
+```
+
+默认使用静音横幅和菜单栏 PB 角标。点击提醒后，长标题和正文可以滚动、选取和复制，底部按钮始终留在屏幕可用区域内。按 Esc 或关闭窗口保留未读，按回车标为已读。详见[接入与验证](docs/setup.md#agent-and-desktop-notifications)。
 
 ## 进阶配置与本地验证
 

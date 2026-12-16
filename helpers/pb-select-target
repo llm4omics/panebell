@@ -1,0 +1,24 @@
+#!/bin/zsh
+set -euo pipefail
+
+target="${1:-}"
+if [[ ! "$target" =~ '^[A-Za-z0-9_-]+:[0-9]+(\.[0-9]+)?$' ]]; then
+  print -u2 "Invalid remote tmux target: $target"
+  exit 64
+fi
+
+session="${target%%:*}"
+rest="${target#*:}"
+win_index="${rest%%.*}"
+pane_index=""
+if [[ "$rest" == *.* ]]; then
+  pane_index="${rest#*.}"
+fi
+
+remote_cmd="if tmux has-session -t '=$session' 2>/dev/null; then tmux select-window -t '=${session}:${win_index}'"
+if [[ -n "$pane_index" ]]; then
+  remote_cmd+=" && tmux select-pane -t '=${session}:${win_index}.${pane_index}'"
+fi
+remote_cmd+="; else exit 69; fi"
+
+exec "${0:A:h}/pb-connection" batch "$remote_cmd"

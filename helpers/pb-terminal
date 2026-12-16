@@ -1,0 +1,615 @@
+#!/usr/bin/env python3
+"""Focus an existing remote host tmux view tab or spawn a new one in WezTerm (with Terminal.app fallback)."""
+from __future__ import annotations
+
+import argparse
+from collections.abc import Iterable
+import json
+import os
+from pathlib import Path
+import re
+import runpy
+import shlex
+import stat
+import subprocess
+import sys
+
+WEZTERM_APP = Path("/Applications/WezTerm.app")
+WEZTERM_CANDIDATES = [
+    Path("/Applications/WezTerm.app/Contents/MacOS/wezterm"),
+    Path("/opt/homebrew/bin/wezterm"),
+    Path("/usr/local/bin/wezterm"),
+]
+SESSION_KEY_RE = re.compile(r"^[A-Za-z0-9_-]+$")
+GUI_SOCK_RE = re.compile(r"^gui-sock-(\d+)$")
+
+
+def find_wezterm_cli() -> Path | None:
+    if not WEZTERM_APP.is_dir():
+        return None
+    for candidate in WEZTERM_CANDIDATES:
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return candidate
+    return None
+
+
+def _pid_is_alive(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+
+def _wezterm_sock_dir() -> Path:
+    return Path.home() / ".local/share/wezterm"
+
+
+def live_wezterm_gui_pids() -> list[str]:
+    # Discover live WezTerm GUI instances via gui-sock-<pid> + kill(pid, 0) first:
+    # 1) Avoids macOS `pgrep` hiding ancestor processes when invoked inside WezTerm (Cmd+P).
+    # 2) Avoids `pgrep -f` KERN_PROCARGS2 stalls when unrelated processes block on SMB.
+    sock_dir = _wezterm_sock_dir()
+    if sock_dir.is_dir():
+        candidates: list[tuple[float, str]] = []
+        try:
+            entries = list(sock_dir.iterdir())
+        except OSError:
+            entries = []
+        for entry in entries:
+            m = GUI_SOCK_RE.match(entry.name)
+            if not m:
+                continue
+            pid_str = m.group(1)
+            try:
+                st = entry.stat()
+            except OSError:
+                continue
+            if stat.S_ISSOCK(st.st_mode) and _pid_is_alive(int(pid_str)):
+                candidates.append((st.st_mtime, pid_str))
+        if candidates:
+            candidates.sort(reverse=True)
+            return [pid_str for _, pid_str in candidates]
+
+    try:
+        proc = subprocess.run(
+            ["/usr/bin/pgrep", "-ax", "wezterm-gui"],
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            timeout=2,
+        )
+    except (subprocess.TimeoutExpired, OSError):
+        return []
+    if proc.returncode != 0:
+        return []
+    return [line.strip() for line in proc.stdout.splitlines() if line.strip().isdigit()]
+
+
+def discover_wezterm_socket(gui_pids: list[str]) -> str | None:
+    env_sock = os.environ.get("WEZTERM_UNIX_SOCKET")
+    if env_sock:
+        env_path = Path(env_sock)
+        try:
+            if stat.S_ISSOCK(env_path.stat().st_mode):
+                m = GUI_SOCK_RE.match(env_path.name)
+                if not m or _pid_is_alive(int(m.group(1))):
+                    return env_sock
+        except OSError:
+            pass
+    sock_dir = _wezterm_sock_dir()
+    if not sock_dir.is_dir():
+        return None
+    for pid in gui_pids:
+        candidate = sock_dir / f"gui-sock-{pid}"
+        try:
+            mode = candidate.stat().st_mode
+            if stat.S_ISSOCK(mode):
+                return str(candidate)
+        except OSError:
+            continue
+    return None
+
+
+def wezterm_env(gui_pids: list[str]) -> dict[str, str]:
+    env = dict(os.environ)
+    sock = discover_wezterm_socket(gui_pids)
+    if sock:
+        env["WEZTERM_UNIX_SOCKET"] = sock
+    return env
+
+
+def normalize_tty(tty_value: str) -> str:
+    tty_value = (tty_value or "").strip()
+    if tty_value.startswith("/dev/"):
+        return tty_value[5:]
+    return tty_value
+
+
+load_config = runpy.run_path(str(Path(__file__).resolve().parents[1] / "panebell.py"))["helper_config"]
+
+
+def paired_host() -> str:
+    settings, _ = load_config()
+    return settings["sshHost"]
+
+
+def parse_ps_ttys_for_session(ps_output: str, session_key: str, host: str) -> tuple[set[str], set[str]]:
+    """Use the SSH destination (or local tmux client) and final tmux attachment, ignoring setup commands."""
+    matched: set[str] = set()
+    live_ttys: set[str] = set()
+    attach = re.compile(r"(?:^|\s)tmux\s+(?:attach-session|attach)\s+-t\s+['\"]?=?([A-Za-z0-9_-]+)(?=['\"\s;:]|$)")
+    if not host:
+        for line in ps_output.splitlines():
+            parts = line.split(None, 2)
+            if len(parts) < 2:
+                continue
+            tty = normalize_tty(parts[0])
+            if not tty or tty == "??" or Path(parts[1]).name != "tmux":
+                continue
+            cmd_line = parts[1] + (" " + parts[2] if len(parts) == 3 else "")
+            views = attach.findall(cmd_line)
+            if views:
+                if views[-1] == session_key:
+                    matched.add(tty)
+                    live_ttys.add(tty)
+            else:
+                live_ttys.add(tty)
+        return matched, live_ttys
+
+    # Consume ssh options before the destination; a host name in remote code is unrelated.
+    destination = re.compile(
+        r"^(?:(?:-[BbcDEeFIiJLlmOoPpQRSWw]\s+\S+|-\S+)\s+)*(?:--\s+)?"
+        + re.escape(host) + r"(?:\s+|$)"
+    )
+    for line in ps_output.splitlines():
+        parts = line.split(None, 2)
+        if len(parts) != 3 or Path(parts[1]).name != "ssh":
+            continue
+        tty = normalize_tty(parts[0])
+        # Everything after the destination is the remote shell command.
+        peer = destination.match(parts[2])
+        if not peer or not tty or tty == "??":
+            continue
+        views = attach.findall(parts[2][peer.end():])
+        if views:
+            if views[-1] == session_key:
+                matched.add(tty)
+                live_ttys.add(tty)
+        else:
+            live_ttys.add(tty)
+    return matched, live_ttys
+
+
+def read_tty_processes(candidate_ttys: Iterable[str] | None = None) -> str:
+    if candidate_ttys is not None:
+        scoped = sorted({normalize_tty(t) for t in candidate_ttys if normalize_tty(t) and normalize_tty(t) != "??"})
+        if not scoped:
+            return ""
+        ps_cmd = ["/bin/ps", "-ww", "-t", ",".join(scoped), "-o", "tty=,args="]
+    else:
+        ps_cmd = ["/bin/ps", "-ww", "-eo", "tty=,args="]
+
+    try:
+        proc = subprocess.run(
+            ps_cmd,
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            timeout=2,
+        )
+    except (subprocess.TimeoutExpired, OSError):
+        raise RuntimeError("Could not inspect local terminal connections")
+    return proc.stdout if proc.returncode == 0 else ""
+
+
+def match_wezterm_pane(
+    panes: list[dict[str, object]],
+    session_key: str,
+    matched_ttys: set[str],
+    live_ssh_ttys: set[str],
+) -> dict[str, object] | None:
+    prefix = session_key + ":"
+    for pane in panes:
+        tty = normalize_tty(str(pane.get("tty_name") or ""))
+        if tty and tty in matched_ttys:
+            return pane
+    for pane in panes:
+        tty = normalize_tty(str(pane.get("tty_name") or ""))
+        title = str(pane.get("title") or "")
+        if title.startswith(prefix) and tty in live_ssh_ttys:
+            return pane
+    return None
+
+
+def activate_wezterm_app() -> None:
+    try:
+        subprocess.run(
+            ["/usr/bin/open", "-a", str(WEZTERM_APP)],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            timeout=3,
+        )
+    except (subprocess.TimeoutExpired, OSError):
+        pass
+
+
+def wezterm_list(cli: Path, env: dict[str, str], command: str = "list", *, timeout: float = 3) -> list[dict[str, object]] | None:
+    try:
+        proc = subprocess.run(
+            [str(cli), "cli", "--no-auto-start", command, "--format", "json"],
+            env=env,
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            timeout=timeout,
+        )
+    except (subprocess.TimeoutExpired, OSError):
+        return None
+    if proc.returncode != 0:
+        return None
+    try:
+        data = json.loads(proc.stdout)
+        return data if isinstance(data, list) and all(isinstance(row, dict) for row in data) else None
+    except ValueError:
+        return None
+
+
+def _probe_wezterm_state(cli: Path) -> tuple[list[str], dict[str, str], list[dict[str, object]] | None]:
+    gui_pids = live_wezterm_gui_pids()
+    if not gui_pids:
+        return [], {}, None
+    env = wezterm_env(gui_pids)
+    panes = wezterm_list(cli, env)
+    return gui_pids, env, panes
+
+
+def wezterm_states(cli: Path, first):
+    yield first
+    seen = {first[1].get("WEZTERM_UNIX_SOCKET")}
+    for pid in first[0]:
+        sock = str(_wezterm_sock_dir() / f"gui-sock-{pid}")
+        if sock not in seen:
+            env = dict(os.environ, WEZTERM_UNIX_SOCKET=sock)
+            yield [pid], env, wezterm_list(cli, env)
+            seen.add(sock)
+
+
+def find_wezterm_view(cli, state, keys):
+    for _, env, panes in wezterm_states(cli, state):
+        if panes:
+            ttys = [str(p.get("tty_name") or "") for p in panes]
+            processes = read_tty_processes(ttys)
+            host = paired_host()
+            for key in keys:
+                matched, live = parse_ps_ttys_for_session(processes, key, host)
+                pane = match_wezterm_pane(panes, key, matched, live)
+                if pane is not None:
+                    return key, pane, env
+    return None
+
+
+def wezterm_focus(cli, match) -> dict[str, object]:
+    _, target_pane, env = match
+    pane_id = str(target_pane["pane_id"])
+    tab_id = str(target_pane.get("tab_id", ""))
+    if tab_id:
+        try:
+            subprocess.run(
+                [str(cli), "cli", "--no-auto-start", "activate-tab", "--tab-id", tab_id],
+                env=env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                timeout=3,
+            )
+        except (subprocess.TimeoutExpired, OSError):
+            pass
+    subprocess.run(
+        [str(cli), "cli", "--no-auto-start", "activate-pane", "--pane-id", pane_id],
+        env=env, capture_output=True, check=True, timeout=3,
+    )
+    activate_wezterm_app()
+    return {
+        "ok": True,
+        "backend": "wezterm",
+        "action": "focused",
+        "pane_id": int(pane_id),
+        "window_id": target_pane.get("window_id"),
+    }
+
+
+def wezterm_spawn(
+    cli: Path,
+    command: list[str],
+    new_window: bool,
+    state: tuple[list[str], dict[str, str], list[dict[str, object]] | None] | None = None,
+) -> dict[str, object]:
+    gui_pids, env, panes = state if state is not None else _probe_wezterm_state(cli)
+    if gui_pids and panes is not None:
+        spawn_cmd = [str(cli), "cli", "--no-auto-start", "spawn"]
+        if new_window:
+            spawn_cmd.append("--new-window")
+        spawn_cmd.extend(["--", *command])
+        proc = subprocess.run(
+            spawn_cmd,
+            env=env,
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            timeout=6,
+        )
+        if proc.returncode == 0:
+            pane_id = proc.stdout.strip()
+            if pane_id.isdigit():
+                try:
+                    subprocess.run(
+                        [str(cli), "cli", "--no-auto-start", "activate-pane", "--pane-id", pane_id],
+                        env=env,
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.PIPE,
+                        timeout=3,
+                    )
+                except (subprocess.TimeoutExpired, OSError):
+                    pass
+            activate_wezterm_app()
+            return {
+                "ok": True,
+                "backend": "wezterm",
+                "action": "spawned_window" if new_window else "spawned_tab",
+                "pane_id": int(pane_id) if pane_id.isdigit() else pane_id,
+            }
+
+    # WezTerm GUI is not running yet: launch GUI directly into command.
+    proc = subprocess.run(
+        ["/usr/bin/open", "-na", str(WEZTERM_APP), "--args", "start", "--", *command],
+        text=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        timeout=8,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(proc.stderr.strip() or "failed to launch WezTerm.app")
+    return {
+        "ok": True,
+        "backend": "wezterm",
+        "action": "launched_app",
+    }
+
+
+def build_terminal_focus_applescript(session_key: str, matched_ttys: set[str], live_ttys: set[str], probe: bool) -> str:
+    # Safe AppleScript: outer try around EVERY window so hidden/auxiliary macOS 27
+    # windows without a `tabs` collection never throw -1728 / -10000.
+    tty_items = ", ".join(f'"/dev/{t}"' for t in sorted(matched_ttys))
+    live_items = ", ".join(f'"/dev/{t}"' for t in sorted(live_ttys))
+    return f'''
+if application "Terminal" is not running then return "false"
+tell application "Terminal"
+    set matchedTTYs to {{{tty_items}}}
+    set liveTTYs to {{{live_items}}}
+    set titlePrefix to "{session_key}:"
+    repeat with terminalWindow in windows
+        try
+            set windowTabs to tabs of terminalWindow
+            repeat with terminalTab in windowTabs
+                try
+                    set tabTTY to tty of terminalTab
+                    set tabBusy to busy of terminalTab
+                    set tabTitle to custom title of terminalTab
+                    if (matchedTTYs contains tabTTY) or (tabBusy and (liveTTYs contains tabTTY) and (tabTitle starts with titlePrefix)) then
+                        if {"true" if probe else "false"} then return "true"
+                        try
+                            if miniaturized of terminalWindow is true then
+                                set miniaturized of terminalWindow to false
+                            end if
+                        end try
+                        set selected of terminalTab to true
+                        set frontmost of terminalWindow to true
+                        activate
+                        return "true"
+                    end if
+                end try
+            end repeat
+        end try
+    end repeat
+    return "false"
+end tell
+'''
+
+
+def terminal_app_focus(session_key: str, probe: bool = False) -> dict[str, object] | None:
+    matched_ttys, live_ttys = parse_ps_ttys_for_session(read_tty_processes(), session_key, paired_host())
+    if not live_ttys:
+        return None
+    script = build_terminal_focus_applescript(session_key, matched_ttys, live_ttys, probe)
+    proc = subprocess.run(
+        ["/usr/bin/osascript", "-e", script],
+        text=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        timeout=6,
+    )
+    if proc.returncode == 0 and proc.stdout.strip() == "true":
+        return {"ok": True, "backend": "terminal", "action": "focused"}
+    return None
+
+
+def applescript_escape(text: str) -> str:
+    return text.replace("\\", "\\\\").replace('"', '\\"')
+
+
+def terminal_app_spawn(command: list[str]) -> dict[str, object]:
+    # Atomic creation via `do script`: never posts synthetic Cmd-T keystrokes and
+    # never injects commands into an already-running tab.
+    shell_line = shlex.join(command)
+    escaped = applescript_escape(shell_line)
+    script = f'''
+tell application "Terminal"
+    activate
+    set newTab to do script "{escaped}"
+    try
+        set current settings of newTab to settings set "Basic"
+    end try
+end tell
+'''
+    proc = subprocess.run(
+        ["/usr/bin/osascript", "-e", script],
+        text=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        timeout=8,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(proc.stderr.strip() or "Terminal.app failed to open command")
+    return {"ok": True, "backend": "terminal", "action": "spawned_window"}
+
+
+def frontmost_wezterm_targets(assume_frontmost: bool = False, frontmost_pid: int | None = None) -> dict[str, object]:
+    """Only a focused pane on a verified connection can acknowledge a notification."""
+    if not assume_frontmost:
+        front_proc = subprocess.run(
+            [
+                "/usr/bin/osascript",
+                "-e",
+                'tell application "System Events" to get bundle identifier of first application process whose frontmost is true',
+            ],
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            timeout=3,
+        )
+        if front_proc.returncode != 0 or front_proc.stdout.strip() != "com.github.wez.wezterm":
+            return {"ok": True, "frontmost": False, "targets": []}
+
+    cli = find_wezterm_cli()
+    if cli is None:
+        return {"ok": True, "frontmost": True, "targets": []}
+    unknown = {"ok": True, "frontmost": True, "targets": []}
+    gui_pids = live_wezterm_gui_pids()
+    if frontmost_pid is None and len(gui_pids) == 1:
+        frontmost_pid = int(gui_pids[0])
+    if str(frontmost_pid) not in gui_pids:
+        return unknown
+    env = wezterm_env([str(frontmost_pid)])
+    # is_active is tab-local: every hidden tab can have an active pane.
+    clients = wezterm_list(cli, env, "list-clients", timeout=1.5) or []
+    focused = [c.get("focused_pane_id") for c in clients if c.get("pid") == frontmost_pid]
+    if len(focused) != 1 or type(focused[0]) is not int:
+        return unknown
+    panes = wezterm_list(cli, env, timeout=1.5) or []
+    matches = [p for p in panes if p.get("pane_id") == focused[0] and p.get("is_active") is True]
+    if len(matches) != 1:
+        return unknown
+    # Even a plain shell can establish that the user left a project tab.
+    unknown["foreground_pane_id"] = focused[0]
+    title = str(matches[0].get("title") or "")
+    match = re.match(r"^([A-Za-z0-9_-]+):([0-9]+)(?::|$)", title)
+    if not match:
+        return unknown
+    view = match.group(1)
+    if view.startswith("pb-view-"):
+        return unknown
+    base = view.split("__mac")[0]
+    target = f"{base}:{match.group(2)}"
+    result = dict(unknown, targets=[target])
+    # A stale title is insufficient proof that a tab still belongs to the paired host.
+    tty = normalize_tty(str(matches[0].get("tty_name") or ""))
+    if not tty or tty == "??":
+        return result
+    try:
+        matched, live = parse_ps_ttys_for_session(read_tty_processes([tty]), view, paired_host())
+    except (OSError, ValueError, RuntimeError):
+        return result
+    if match_wezterm_pane(matches, view, matched, live):
+        result["verified_target"] = target
+    return result
+
+
+def handle(
+    mode: str,
+    session_key: str,
+    backend: str,
+    new_window: bool,
+    command: list[str],
+    assume_frontmost: bool = False,
+    frontmost_pid: int | None = None,
+) -> dict[str, object]:
+    if mode == "frontmost":
+        return frontmost_wezterm_targets(assume_frontmost, frontmost_pid)
+    if not SESSION_KEY_RE.fullmatch(session_key) or session_key.startswith("pb-view-"):
+        raise ValueError(f"Invalid session key: {session_key}")
+    if backend not in ("auto", "wezterm", "terminal"):
+        raise ValueError(f"Invalid backend: {backend}")
+
+    cli = find_wezterm_cli() if backend in ("auto", "wezterm") else None
+    if backend == "wezterm" and cli is None:
+        raise RuntimeError("WezTerm is not installed at /Applications/WezTerm.app")
+
+    state = _probe_wezterm_state(cli) if cli else None
+    if mode == "resolve" or mode == "focus" or (mode == "open" and not new_window):
+        if mode == "resolve":
+            keys = (session_key + "__mac", session_key)
+        else:
+            keys = (session_key,)
+        if cli:
+            match = find_wezterm_view(cli, state, keys)
+            if match:
+                return {"ok": True, "view": match[0]} if mode == "resolve" else wezterm_focus(cli, match)
+        if backend != "wezterm" and subprocess.run(
+            ["/usr/bin/pgrep", "-x", "Terminal"], stdout=subprocess.DEVNULL
+        ).returncode == 0:
+            for key in keys:
+                match = terminal_app_focus(key, probe=mode == "resolve")
+                if match:
+                    return {"ok": True, "view": key} if mode == "resolve" else match
+        if mode == "resolve":
+            return {"ok": True, "view": keys[0]}
+        if mode == "focus":
+            return {"ok": True, "action": "not_found", "focused": False}
+
+    if mode != "open" or not command:
+        raise ValueError("open mode requires a command after --")
+    if cli:
+        return wezterm_spawn(cli, command, new_window=new_window, state=state)
+    return terminal_app_spawn(command)
+
+
+def main(argv: list[str] | None = None) -> int:
+    raw = list(sys.argv[1:] if argv is None else argv)
+    cmd_part: list[str] = []
+    if "--" in raw:
+        sep = raw.index("--")
+        raw, cmd_part = raw[:sep], raw[sep + 1 :]
+
+    parser = argparse.ArgumentParser(description="Focus or spawn an remote host tmux terminal tab/window.")
+    parser.add_argument("mode", choices=["resolve", "focus", "open", "frontmost"])
+    parser.add_argument("--session-key", default="")
+    parser.add_argument("--backend", choices=["auto", "wezterm", "terminal"], default="auto")
+    parser.add_argument("--new-window", action="store_true")
+    parser.add_argument("--assume-frontmost", action="store_true")
+    parser.add_argument("--frontmost-pid", type=int)
+    args = parser.parse_args(raw)
+
+    try:
+        paired_host()  # Validate before even a forced new-window action.
+        res = handle(
+            args.mode,
+            args.session_key,
+            args.backend,
+            args.new_window,
+            cmd_part,
+            assume_frontmost=args.assume_frontmost,
+            frontmost_pid=args.frontmost_pid,
+        )
+    except Exception as exc:
+        print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
+        return 1
+    print(json.dumps(res, ensure_ascii=False))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

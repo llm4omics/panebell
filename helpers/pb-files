@@ -1,0 +1,192 @@
+#!/usr/bin/env python3
+"""Directory and editor bridge: delegates to an external file provider when paired, or runs standalone."""
+from __future__ import annotations
+
+from contextlib import closing
+import json
+import os
+from pathlib import Path
+import runpy
+import shlex
+import shutil
+import sqlite3
+import subprocess
+import sys
+
+REMOTE_FS_SCRIPT = """
+import json, os, pathlib, subprocess, sys
+req = json.load(sys.stdin)
+op = req.get("op")
+if op == "catalog":
+    sess = str(req.get("session") or "")
+    fmt = "#{window_index}\\t#{window_name}\\t#{pane_index}\\t#{pane_active}\\t#{pane_current_path}\\t#{pane_current_command}"
+    p = subprocess.run(["tmux", "list-panes", "-s", "-t", "=" + sess, "-F", fmt], text=True, capture_output=True)
+    if p.returncode != 0:
+        print(json.dumps({"ok": True, "windows": []}))
+        sys.exit(0)
+    by_win = {}
+    for line in p.stdout.splitlines():
+        cols = line.split("\\t", 5)
+        if len(cols) < 6:
+            continue
+        widx, wname, pidx, active, path, cmd = cols
+        entry = by_win.setdefault(int(widx), {"index": int(widx), "name": wname, "panes": []})
+        entry["panes"].append({
+            "pane": int(pidx), "active": active == "1", "path": path,
+            "target": f"{sess}:{widx}.{pidx}", "command": cmd,
+        })
+    print(json.dumps({"ok": True, "windows": [by_win[k] for k in sorted(by_win)]}))
+elif op == "resolve":
+    target = pathlib.Path(os.path.expanduser(str(req.get("path") or ""))).resolve()
+    kind = "directory" if target.is_dir() else ("file" if target.is_file() else "missing")
+    print(json.dumps({"ok": True, "linux_path": str(target), "kind": kind, "available": target.is_dir()}))
+elif op == "roots":
+    target = pathlib.Path(os.path.expanduser(str(req.get("path") or ""))).resolve()
+    proj = target
+    for cand in (target, *target.parents):
+        if (cand / ".git").exists():
+            proj = cand
+            break
+    dirs = [{"linux_path": str(target), "label": target.name or str(target), "source": "current", "available": target.is_dir()}]
+    if proj != target:
+        dirs.append({"linux_path": str(proj), "label": proj.name or str(proj), "source": "project-config", "available": proj.is_dir()})
+    print(json.dumps({"ok": True, "project": str(proj), "directories": dirs}))
+elif op == "list":
+    target = pathlib.Path(os.path.expanduser(str(req.get("path") or ""))).resolve()
+    show_hidden = bool(req.get("hidden"))
+    offset = max(0, int(req.get("offset") or 0))
+    limit = 40
+    if not target.is_dir():
+        print(json.dumps({"ok": False, "error": f"Directory not found: {target}"}))
+        sys.exit(1)
+    names = sorted(
+        (e for e in target.iterdir() if e.is_dir() and (show_hidden or not e.name.startswith("."))),
+        key=lambda e: e.name.lower(),
+    )
+    page = names[offset:offset + limit]
+    out = {"ok": True, "directories": [{"label": e.name, "linux_path": str(e), "available": True} for e in page]}
+    if offset + limit < len(names):
+        out["next_offset"] = offset + limit
+    print(json.dumps(out))
+else:
+    print(json.dumps({"ok": False, "error": f"Unsupported file op: {op}"}))
+    sys.exit(1)
+"""
+
+
+load_config = runpy.run_path(str(Path(__file__).resolve().parents[1] / "panebell.py"))["helper_config"]
+
+
+def external_provider(binary: str, request: dict) -> dict:
+    result = subprocess.run([binary, "--request"], input=json.dumps(request), text=True,
+                            capture_output=True, timeout=35)
+    data = json.loads(result.stdout)
+    if not data.get("ok") or result.returncode:
+        raise ValueError(data.get("error") or "File provider failed")
+    return data
+
+
+def run_host_fs(request: dict, host: str) -> dict:
+    if not host:
+        proc = subprocess.run(
+            [sys.executable, "-B", "-c", REMOTE_FS_SCRIPT],
+            input=json.dumps(request), text=True, capture_output=True, timeout=15,
+        )
+    else:
+        conn_bin = str(Path(__file__).resolve().with_name("pb-connection"))
+        remote_cmd = shlex.join(["/usr/bin/python3", "-B", "-c", REMOTE_FS_SCRIPT])
+        proc = subprocess.run(
+            [conn_bin, "batch", remote_cmd], env=dict(os.environ, PANEBELL_EXPECTED_HOST=host),
+            input=json.dumps(request), text=True, capture_output=True, timeout=20,
+        )
+    if proc.returncode != 0 or not proc.stdout.strip():
+        raise ValueError(proc.stderr.strip() or proc.stdout.strip() or "Host file query failed")
+    data = json.loads(proc.stdout.strip())
+    if not data.get("ok"):
+        raise ValueError(data.get("error") or "Host file query failed")
+    return data
+
+
+def map_mac_path(remote_path: str, host: str, config: dict) -> str | None:
+    if not host:
+        return str(Path(remote_path).expanduser())
+    mounts = config.get("path_mounts") or {}
+    if isinstance(mounts, dict):
+        for prefix, local_prefix in mounts.items():
+            if remote_path == prefix or remote_path.startswith(prefix.rstrip("/") + "/"):
+                return str(local_prefix).rstrip("/") + remote_path[len(prefix.rstrip("/")):]
+    return None
+
+
+def annotate_mac_paths(entries: list[dict], host: str, config: dict) -> list[dict]:
+    annotated = []
+    for row in entries:
+        item = dict(row)
+        mp = map_mac_path(str(item.get("linux_path") or ""), host, config)
+        if mp:
+            item["mac_path"] = mp
+        annotated.append(item)
+    return annotated
+
+
+def handle(request: dict) -> dict:
+    config, profile = load_config()
+    provider_bin = str(config.get("file_provider") or "").strip()
+    if provider_bin and os.access(provider_bin, os.X_OK):
+        return external_provider(provider_bin, request)
+
+    host = config["sshHost"]
+    op = request.get("op")
+    if op == "open":
+        path = str(request.get("path") or "")
+        mode = str(request.get("mode") or "finder")
+        if mode == "code":
+            code = shutil.which("code") or "/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code"
+            if not Path(code).is_file():
+                raise ValueError("Install Visual Studio Code and enable the 'code' shell command.")
+            cmd = [code, "--remote", "ssh-remote+" + host, path] if host else [code, str(Path(path).expanduser())]
+            subprocess.run(cmd, check=True, timeout=15, stdout=subprocess.DEVNULL)
+            return {"ok": True}
+        mac_path = map_mac_path(path, host, config)
+        if not mac_path or not Path(mac_path).exists():
+            raise ValueError("Finder needs a local or mounted directory; use Open in VS Code for remote paths.")
+        subprocess.run(["/usr/bin/open", mac_path], check=True, timeout=10)
+        return {"ok": True}
+
+    if op in ("roots", "associate"):
+        profile.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with closing(sqlite3.connect(profile / "directories.sqlite3")) as db, db:
+            db.execute("CREATE TABLE IF NOT EXISTS entries (project TEXT, path TEXT, label TEXT, PRIMARY KEY(project,path))")
+            if op == "associate":
+                root = run_host_fs({"op": "roots", "path": request["project"]}, host)["project"]
+                info = run_host_fs({"op": "resolve", "path": request["path"]}, host)
+                if info.get("kind") != "directory":
+                    raise ValueError("Choose a directory")
+                path = info["linux_path"]
+                label = request.get("label") or Path(path).name
+                db.execute("INSERT OR REPLACE INTO entries VALUES (?,?,?)", (root, path, label))
+                return {"ok": True, "project": root, "directory": {"path": path, "label": label}}
+            result = run_host_fs(request, host)
+            entries = {row["linux_path"]: row for row in result["directories"]}
+            for path, label in db.execute("SELECT path,label FROM entries WHERE project=?", (result["project"],)):
+                try:
+                    info = run_host_fs({"op": "resolve", "path": path}, host)
+                    available = info.get("kind") == "directory"
+                except (ValueError, OSError, subprocess.SubprocessError):
+                    info, available = {"linux_path": path}, False
+                entries[path] = dict(info, label=label, source="registered", available=available)
+            return dict(result, directories=annotate_mac_paths(list(entries.values()), host, config))
+
+    res = run_host_fs(request, host)
+    if "directories" in res and isinstance(res["directories"], list):
+        res["directories"] = annotate_mac_paths(res["directories"], host, config)
+    return res
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    try:
+        print(json.dumps(handle(json.load(sys.stdin))))
+    except (OSError, ValueError, KeyError, sqlite3.Error, subprocess.SubprocessError) as exc:
+        print(json.dumps({"ok": False, "error": str(exc)}))
+        sys.exit(1)
