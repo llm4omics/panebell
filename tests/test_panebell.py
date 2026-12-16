@@ -387,6 +387,11 @@ class WindowTests(unittest.TestCase):
         selected = open_project(alias, "--selected-pane", sibling["pane_key"], "--exact-pane")
         self.assertEqual(selected["pane_key"], sibling["pane_key"])
         self.assertFalse(selected["created_window"])
+        literal = self.base / "Paper # ## #{host}"
+        literal.mkdir()
+        opened = open_project(literal)
+        self.assertTrue(opened["created_window"])
+        self.assertEqual(open_project(literal)["pane_key"], opened["pane_key"])
 
     def test_setup_and_snapshots_ignore_all_private_views(self):
         pb.tmux("new-session", "-d", "-s", "sketchbook", "-c", str(self.a))

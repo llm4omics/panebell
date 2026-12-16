@@ -591,12 +591,64 @@ class ConsoleProtocolTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "Paper # ## #{host}"
             root.mkdir()
-            panes = [[], [dict(session="paper", key="42:%3:13", path=tmp)]]
-            with patch.dict(self.pb, tmux=tmux, panes=lambda: panes.pop(0), BASE=Path(tmp)):
+            wrong = [dict(session="paper", key="42:%3:13", path=tmp)]
+            with patch.dict(self.pb, tmux=tmux, panes=lambda: wrong if calls else [], BASE=Path(tmp)), \
+                 patch.object(self.pb["time"], "sleep") as pause:
                 with self.assertRaisesRegex(ValueError, "directory"):
                     self.pb["open_project"](dict(session="paper", path=str(root), client="fixture00"))
-            command = next(call for call in calls if call[0] == "new-window")
+            command, = [call for call in calls if call[0] == "new-window"]
             self.assertEqual(command[command.index("-c") + 1], str(root).replace("#", "##"))
+            self.assertLessEqual(sum(call.args[0] for call in pause.call_args_list), 1.0)
+
+    def test_open_rechecks_only_the_created_pane_until_its_cwd_is_ready(self):
+        confirm = self.pb["_confirm_open_pane"]
+        with tempfile.TemporaryDirectory() as tmp, patch.object(self.pb["time"], "sleep") as pause:
+            root = Path(tmp).resolve()
+            row = dict(session="paper", key="42:%3:13", path=tmp, name="Review")
+            other = dict(row, key="42:%4:14")
+            for name in (None, "Review"):
+                reads = iter([[other, dict(row, path="")], [dict(row, path="/")], [other, row]])
+                with patch.dict(self.pb, panes=lambda: next(reads)):
+                    self.assertEqual(confirm("paper", row["key"], root, name=name), row)
+            self.assertEqual(pause.call_count, 4)
+            for replacement in (other, dict(row, session="other"), dict(row, name="Other")):
+                reads = iter([[dict(row, path="/")], [replacement], [row]])
+                with patch.dict(self.pb, panes=lambda: next(reads)), self.assertRaises(ValueError):
+                    confirm("paper", row["key"], root, name="Review")
+            pause.reset_mock()
+            moved = dict(row, path="/")
+            with patch.dict(self.pb, panes=lambda: [moved]):
+                with self.assertRaises(ValueError):
+                    confirm("paper", row["key"], root, name="Review", created=False)
+                self.assertEqual(confirm("paper", row["key"], root, recipe_path=tmp), moved)
+                with self.assertRaises(ValueError):
+                    confirm("paper", row["key"], root, recipe_path="/")
+            pause.assert_not_called()
+
+    def test_shortcut_confirms_the_created_window_and_child_before_unlocking(self):
+        remote = runpy.run_path(str(ROOT / "host/remote_ensure_window.py"))
+        confirm = remote["_created_directory_pane"]
+        key = "tmux:42:%3:13"
+
+        def check(*rows):
+            replies = iter(rows)
+
+            def mux(*args, **kwargs):
+                self.assertEqual(args[:4], ("display-message", "-p", "-t", "=paper:1"))
+                return subprocess.CompletedProcess(args, 0, next(replies) + "\n", "")
+
+            with patch.dict(confirm.__globals__, run_tmux=mux):
+                return confirm("=paper:1", "@4", key, root)
+
+        with tempfile.TemporaryDirectory() as tmp, patch.object(remote["time"], "sleep"):
+            root = str(Path(tmp).resolve())
+            pending = f"@4\t{key}\t0\t2\t"
+            correct = pending + root
+            self.assertEqual(check(pending, pending + "/", correct), 2)
+            for changed in (correct.replace("@4", "@5"), correct.replace(":13", ":14"),
+                            correct.replace("\t0\t", "\t1\t"), ""):
+                self.assertIsNone(check(pending, changed, correct))
+            self.assertIsNone(check(*([pending + "/"] * 10)))
 
 
 class TerminalReuseTests(unittest.TestCase):

@@ -999,6 +999,25 @@ OPEN_TAG = "#{?#{m/r:^[0-9a-f]+$,#{@pb_open_id}},#{@pb_open_id},}"
 OPEN_NAME = re.compile(r"[\w .+(),\[\]=\-]{1,80}")
 
 
+def _confirm_open_pane(group, key, root, *, name=None, created=True, recipe_path=None):
+    # tmux may return the server cwd (or no cwd) before the child runs chdir.
+    # Retry only that child's live path, never creation or the choice of pane.
+    delays = (0, .01, .02, .04, .08, .15, .25, .45) if created and recipe_path is None else (0,)
+    for delay in delays:
+        if delay:
+            time.sleep(delay)
+        row = next((p for p in panes() if p["session"] == group and p["key"] == key), None)
+        if not row:
+            raise ValueError("The new shell closed before it could be attached")
+        if name is not None and row["name"] != name:
+            raise ValueError("Window identity or directory changed")
+        # A recipe may intentionally change directories once it starts.
+        path = recipe_path if recipe_path is not None else row["path"]
+        if path and directory(path) == root:
+            return row
+    raise ValueError("The new window did not start in the requested directory")
+
+
 def open_window(req, group, root):
     token = req.get("window_token")
     name = req.get("window_name")
@@ -1040,9 +1059,7 @@ def open_window(req, group, root):
                       "display-message -p changed")
         if result.stdout.strip():
             raise ValueError("The new pane changed before confirmation")
-    row = next((p for p in panes() if p["session"] == group and p["key"] == key), None)
-    if not row or row["name"] != name or directory(row["path"]) != root:
-        raise ValueError("Window identity or directory changed")
+    row = _confirm_open_pane(group, key, root, name=name, created=not keys)
     return {"pane": row, "view": view}
 
 
@@ -1089,11 +1106,7 @@ def open_project(req):
                         break
             proc = tmux(*cmd, *launch)
             key, _, start_path = proc.stdout.removesuffix("\n").partition("\t")
-            row = next((p for p in panes() if p["session"] == group and p["key"] == key), None)
-            if not row:
-                raise ValueError("The new shell closed before it could be attached")
-            if directory(start_path if recipe_used else row["path"]) != root:
-                raise ValueError("The new window did not start in the requested directory")
+            row = _confirm_open_pane(group, key, root, recipe_path=start_path if recipe_used else None)
         view = view_name(req["client"], group)
         if tmux("has-session", "-t", "="+view, check=False).returncode == 0:
             select(view, row)

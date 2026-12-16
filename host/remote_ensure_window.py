@@ -8,8 +8,10 @@ import os
 import stat
 import subprocess
 import sys
+import time
 
 ALLOWED_HELPERS = set()
+CREATED_WINDOW = "#{window_id}\t#{window_index}\ttmux:#{pid}:#{pane_id}:#{pane_pid}"
 
 
 def run_tmux(*args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
@@ -107,6 +109,23 @@ def _open_directory(payload: dict[str, object]) -> tuple[dict[str, object] | Non
     return _ensure_window(payload)
 
 
+def _created_directory_pane(target: str, window_id: str, key: str, root: str) -> int | None:
+    # Keep the directory lock until a second shortcut can see the real cwd.
+    # A changed pane, window or server must never be substituted for this one.
+    fmt = "#{window_id}\ttmux:#{pid}:#{pane_id}:#{pane_pid}\t#{pane_dead}\t#{pane_index}\t#{pane_current_path}"
+    for delay in (0, .01, .02, .04, .08, .15, .25, .45):
+        if delay:
+            time.sleep(delay)
+        result = run_tmux("display-message", "-p", "-t", target, fmt, check=False)
+        parts = result.stdout.removesuffix("\n").split("\t", 4)
+        if result.returncode or len(parts) != 5 or parts[:3] != [window_id, key, "0"]:
+            return None
+        index, path = parts[3:]
+        if index.isdecimal() and os.path.isabs(path) and os.path.realpath(path) == root:
+            return int(index)
+    return None
+
+
 def _ensure_window(payload: dict[str, object]) -> tuple[dict[str, object] | None, int, str]:
     session = str(payload["session"])
     preferred_index = int(payload["preferred_index"])
@@ -136,6 +155,8 @@ def _ensure_window(payload: dict[str, object]) -> tuple[dict[str, object] | None
     if not os.path.isdir(working_directory):
         return None, 72, f"working directory does not exist: {working_directory}\n"
 
+    start_dir = working_directory.replace("#", "##")
+    created_key = ""
     created_session = False
     created_window = False
     window_id = ""
@@ -144,16 +165,16 @@ def _ensure_window(payload: dict[str, object]) -> tuple[dict[str, object] | None
     has_sess = run_tmux("has-session", "-t", f"={session}", check=False)
     if has_sess.returncode != 0:
         res = run_tmux(
-            "new-session", "-d", "-P", "-F", "#{window_id}\t#{window_index}",
-            "-s", session, "-n", window_name, "-c", working_directory,
+            "new-session", "-d", "-P", "-F", CREATED_WINDOW,
+            "-s", session, "-n", window_name, "-c", start_dir,
             check=False,
         )
         if res.returncode != 0:
             return None, 69, res.stderr or f"failed to create tmux session: {session}\n"
         created_session = True
         created_window = True
-        parts = res.stdout.strip().split("\t")
-        window_id, cur_idx = parts[0], int(parts[1])
+        window_id, index, created_key = res.stdout.strip().split("\t")
+        cur_idx = int(index)
         if cur_idx != preferred_index:
             mv = run_tmux("move-window", "-s", window_id, "-t", f"={session}:{preferred_index}", check=False)
             window_index = preferred_index if mv.returncode == 0 else cur_idx
@@ -189,17 +210,17 @@ def _ensure_window(payload: dict[str, object]) -> tuple[dict[str, object] | None
         if window_index is None:
             slot = choose_slot(preferred_index, used_indices, overflow_min)
             res = run_tmux(
-                "new-window", "-d", "-P", "-F", "#{window_id}\t#{window_index}",
-                "-t", f"={session}:{slot}", "-n", window_name, "-c", working_directory,
+                "new-window", "-d", "-P", "-F", CREATED_WINDOW,
+                "-t", f"={session}:{slot}", "-n", window_name, "-c", start_dir,
                 check=False,
             )
             if res.returncode != 0:
                 res = run_tmux(
-                    "new-window", "-d", "-P", "-F", "#{window_id}\t#{window_index}",
-                    "-t", f"={session}:", "-n", window_name, "-c", working_directory,
+                    "new-window", "-d", "-P", "-F", CREATED_WINDOW,
+                    "-t", f"={session}:", "-n", window_name, "-c", start_dir,
                 )
-            parts = res.stdout.strip().split("\t")
-            window_id, window_index = parts[0], int(parts[1])
+            window_id, index, created_key = res.stdout.strip().split("\t")
+            window_index = int(index)
             created_window = True
 
     if window_id:
@@ -210,19 +231,26 @@ def _ensure_window(payload: dict[str, object]) -> tuple[dict[str, object] | None
         elif always_new:
             run_tmux("set-window-option", "-t", window_id, "@temporary_task", "1", check=False)
 
-    panes = run_tmux(
-        "list-panes", "-t", f"={session}:{window_index}",
-        "-F", "#{pane_index}\t#{pane_active}\ttmux:#{pid}:#{pane_id}:#{pane_pid}",
-        check=False,
-    )
-    pane_index = 0
-    pane_key = ""
-    for line in panes.stdout.splitlines():
-        cols = line.split("\t")
-        if len(cols) >= 2 and cols[1] == "1":
-            pane_key = cols[2] if len(cols) > 2 else ""
-            pane_index = int(cols[0])
-            break
+    target = f"={session}:{window_index}"
+    if created_window and payload.get("by_directory"):
+        pane_index = _created_directory_pane(target, window_id, created_key, os.path.realpath(working_directory))
+        if pane_index is None:
+            return None, 69, "Could not confirm the new pane in the requested directory.\n"
+        pane_key = created_key
+    else:
+        panes = run_tmux(
+            "list-panes", "-t", target,
+            "-F", "#{pane_index}\t#{pane_active}\ttmux:#{pid}:#{pane_id}:#{pane_pid}",
+            check=False,
+        )
+        pane_index = 0
+        pane_key = ""
+        for line in panes.stdout.splitlines():
+            cols = line.split("\t")
+            if len(cols) >= 2 and cols[1] == "1":
+                pane_key = cols[2] if len(cols) > 2 else ""
+                pane_index = int(cols[0])
+                break
 
     view_attached = False
     if view_session:
