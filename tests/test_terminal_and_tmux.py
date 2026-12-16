@@ -597,7 +597,7 @@ class ConsoleProtocolTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "directory"):
                     self.pb["open_project"](dict(session="paper", path=str(root), client="fixture00"))
             command, = [call for call in calls if call[0] == "new-window"]
-            self.assertEqual(command[command.index("-c") + 1], str(root).replace("#", "##"))
+            self.assertEqual(command[command.index("-c") + 1], str(root.resolve()).replace("#", "##"))
             self.assertLessEqual(sum(call.args[0] for call in pause.call_args_list), 1.0)
 
     def test_open_rechecks_only_the_created_pane_until_its_cwd_is_ready(self):
