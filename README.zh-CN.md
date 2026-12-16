@@ -1,18 +1,22 @@
 # PaneBell
 
+**同时运行多个 CLI，随时知道哪些任务已完成，哪些需要你处理。**
+
 [![Verify PaneBell](https://github.com/llm4omics/panebell/actions/workflows/ci.yml/badge.svg)](https://github.com/llm4omics/panebell/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Platform: macOS 13+](https://img.shields.io/badge/macOS-13%2B-black.svg)](README.md#requirements)
 
 **[English](README.md) · [简体中文](README.zh-CN.md)**
 
-**PaneBell** 让你从 Mac 菜单栏打开本机或远程的 `tmux` 窗口。保存窗口预设后，点击就能进入指定目录。需要你确认时，点击提醒即可回到原窗格。Mac 合盖期间完成的任务，重连后也能看到。
+哪个窗口的后台任务跑完了？哪项分析出了结果？哪个窗口还在等你确认？PaneBell 会在 Mac 菜单栏提醒你。点选想处理的窗口，就能直接跳回去。还可以把本机或远程的 `tmux` 窗口存成预设，下次打开就进入指定目录。
 
-**[▶ 观看 49 秒英文演示](https://llm4omics.github.io/panebell/?lang=zh#video)** · [在线交互体验](https://llm4omics.github.io/panebell/?lang=zh) · [下载 v0.2.0 源码包](https://github.com/llm4omics/panebell/releases/download/v0.2.0/PaneBell-source.zip)
+支持 [Codex、Claude Code、AGY 等工具](docs/setup.md)。其他 CLI 和脚本也可以通过 `panebell.py emit` 在任务完成或需要你操作时发出提醒。
+
+**[▶ 观看 50 秒英文演示](https://llm4omics.github.io/panebell/?lang=zh#video)** · [在线交互体验](https://llm4omics.github.io/panebell/?lang=zh) · [下载 v0.2.0 源码包](https://github.com/llm4omics/panebell/releases/download/v0.2.0/PaneBell-source.zip)
 
 [![保存 Paper Planes 窗口预设，从菜单栏打开项目。点击观看完整演示。](https://github.com/llm4omics/panebell/releases/download/v0.2.0/PaneBell-Preset.gif)](https://llm4omics.github.io/panebell/?lang=zh#video)
 
-跟着 **Paper Planes** 走一遍，先预设窗口，再回到原窗格处理 Claude Code 的授权请求，最后在 Mac 唤醒后查看 12 项测试的结果。[下载 MP4](https://github.com/llm4omics/panebell/releases/download/v0.2.0/PaneBell-GitHub.mp4) · [英文字幕](https://github.com/llm4omics/panebell/releases/download/v0.2.0/PaneBell-GitHub.en.srt)
+演示以 **Paper Planes** 为例，先保存窗口预设，再回到原窗口处理 Claude Code 的授权请求。Mac 唤醒重连后，就能看到 12 项测试全部通过。[下载 MP4](https://github.com/llm4omics/panebell/releases/download/v0.2.0/PaneBell-CLI-GitHub.mp4) · [英文字幕](https://github.com/llm4omics/panebell/releases/download/v0.2.0/PaneBell-CLI-GitHub.en.srt)
 
 <details>
 <summary>查看菜单栏功能</summary>

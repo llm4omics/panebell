@@ -1,18 +1,22 @@
 # PaneBell
 
+**Run multiple CLIs. Know what's done. Know what needs you.**
+
 [![Verify PaneBell](https://github.com/llm4omics/panebell/actions/workflows/ci.yml/badge.svg)](https://github.com/llm4omics/panebell/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Platform: macOS 13+](https://img.shields.io/badge/macOS-13%2B-black.svg)](#requirements)
 
 **[English](README.md) · [简体中文](README.zh-CN.md)**
 
-**PaneBell** puts local and remote `tmux` windows in your Mac menu bar. Save a window preset, jump back to the exact pane that needs your approval, and catch up on completed tasks when you reconnect.
+See which terminal windows have finished a background job or an analysis and which are waiting for your input. Pick a window in your Mac menu bar to jump straight back to it. Save local or remote `tmux` windows as presets to reopen them in the right folder.
 
-**[▶ Watch the 49-second demo](https://llm4omics.github.io/panebell/#video)** · [Try it in your browser](https://llm4omics.github.io/panebell/) · [Download v0.2.0 (source ZIP)](https://github.com/llm4omics/panebell/releases/download/v0.2.0/PaneBell-source.zip)
+PaneBell works with [Codex, Claude Code, AGY and more](docs/setup.md). Other CLIs and scripts can report when they finish or need input with `panebell.py emit`.
+
+**[▶ Watch the 50-second demo](https://llm4omics.github.io/panebell/#video)** · [Try it in your browser](https://llm4omics.github.io/panebell/) · [Download v0.2.0 (source ZIP)](https://github.com/llm4omics/panebell/releases/download/v0.2.0/PaneBell-source.zip)
 
 [![Save a Paper Planes preset and open the project from the menu bar. Watch the full walkthrough.](https://github.com/llm4omics/panebell/releases/download/v0.2.0/PaneBell-Preset.gif)](https://llm4omics.github.io/panebell/#video)
 
-Follow **Paper Planes** from its first window preset to a Claude Code prompt. When the Mac wakes up, return to the same pane to see all 12 tests pass. [Download the MP4](https://github.com/llm4omics/panebell/releases/download/v0.2.0/PaneBell-GitHub.mp4) · [English captions](https://github.com/llm4omics/panebell/releases/download/v0.2.0/PaneBell-GitHub.en.srt)
+In this example, save a **Paper Planes** window, return when Claude Code asks for approval, then reconnect after your Mac wakes up to see all 12 tests pass. [Download the MP4](https://github.com/llm4omics/panebell/releases/download/v0.2.0/PaneBell-CLI-GitHub.mp4) · [English captions](https://github.com/llm4omics/panebell/releases/download/v0.2.0/PaneBell-CLI-GitHub.en.srt)
 
 <details>
 <summary>Explore the menu bar</summary>
