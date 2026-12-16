@@ -1619,13 +1619,20 @@ footer {
       return;
     }
     if (!dialog.open) dialog.showModal();
-    if (!film.hasAttribute("src") || film.error) {
-      warning.hidden = true;
+    if (!film.querySelector("source")) {
       film.poster = new URL("PaneBell-GitHub-cover.png", filmFile.href).href;
-      film.src = filmFile.href;
+      // GitHub serves release downloads as octet-stream. WebKit needs the media type.
+      const source = document.createElement("source");
+      source.type = "video/mp4";
+      source.src = filmFile.href;
+      film.appendChild(source);
+    } else if (!warning.hidden || film.error) {
+      warning.hidden = true;
+      film.load();
     }
   }
-  film.addEventListener("error", () => { warning.hidden = false; });
+  // Capture load failures on the source as well as decoding errors on the video.
+  film.addEventListener("error", () => { warning.hidden = false; }, true);
   dialog.addEventListener("close", () => {
     film.pause();
     if (location.hash === "#video") history.replaceState(null, "", location.pathname + location.search);
