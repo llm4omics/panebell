@@ -4,9 +4,18 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Platform: macOS 13+](https://img.shields.io/badge/macOS-13%2B-black.svg)](README.md#requirements)
 
-**[English](README.md) · [简体中文](README.zh-CN.md) · [在线交互演示](https://llm4omics.github.io/panebell/)**
+**[English](README.md) · [简体中文](README.zh-CN.md)**
 
-**PaneBell** 是一个原生 macOS 菜单栏工具，用来按需打开本机或远程 SSH 主机上的 `tmux` 项目，并把**待人工确认事项**与**未读完成回执**留在菜单栏里。点一下即可回到对应终端窗格。即使任务在 Mac 合盖或断网期间跑完，重连后也能查看未读结果。
+**PaneBell** 让你从 Mac 菜单栏打开本机或远程的 `tmux` 窗口。保存窗口预设后，点击就能进入指定目录。需要你确认时，点击提醒即可回到原窗格。Mac 合盖期间完成的任务，重连后也能看到。
+
+**[▶ 观看 49 秒英文演示](https://llm4omics.github.io/panebell/?lang=zh#video)** · [在线交互体验](https://llm4omics.github.io/panebell/?lang=zh) · [下载 v0.2.0 源码包](https://github.com/llm4omics/panebell/releases/download/v0.2.0/PaneBell-source.zip)
+
+[![保存 Paper Planes 窗口预设，从菜单栏打开项目。点击观看完整演示。](https://github.com/llm4omics/panebell/releases/download/v0.2.0/PaneBell-Preset.gif)](https://llm4omics.github.io/panebell/?lang=zh#video)
+
+跟着 **Paper Planes** 走一遍，先预设窗口，再回到原窗格处理 Claude Code 的授权请求，最后在 Mac 唤醒后查看 12 项测试的结果。[下载 MP4](https://github.com/llm4omics/panebell/releases/download/v0.2.0/PaneBell-GitHub.mp4) · [英文字幕](https://github.com/llm4omics/panebell/releases/download/v0.2.0/PaneBell-GitHub.en.srt)
+
+<details>
+<summary>查看菜单栏功能</summary>
 
 ```text
   菜单栏:  [ PB · 2 ]
@@ -18,6 +27,8 @@
              └── 清理空闲临时窗口…        ──▶ 四重安全门禁确认后再回收纯空闲临时 Shell 窗口
 ```
 
+</details>
+
 ## 核心特点
 
 - **一键回到正确窗格，多窗互不抢焦点**：优先通过 WezTerm CLI IPC 精确聚焦已有标签页（自动兜底 `Terminal.app`），按住 `⌥ Option` 或选择并排打开可创建独立分组视图（`<session>__mac-…`），同会话双窗分屏互不干扰。
@@ -27,7 +38,7 @@
 - **按需预设管理与四重门禁临时窗清理**：内置 macOS 原生 GUI「管理按需窗口…」预设编辑器、`@preset_id` 改名不丢身份、窗口重命名与四重安全门禁空闲临时窗口清理（自动保护预设窗口、活跃视图、多窗格和含子进程窗口）。
 - **零常驻服务端、零云账号、零模型轮询**：原生 `AppKit` + `UserNotifications`（可选 `terminal-notifier`），直接复用系统 OpenSSH（`ControlMaster`）与 `tmux`，支持本机 Mac 或远程 SSH 主机开箱即用，不开放端口，不消耗模型 Token。
 
-## 30 秒免配置体验
+## 在 Mac 上体验内置演示（免配置）
 
 在装有 Xcode Command Line Tools 的 Mac 上直接运行：
 
@@ -49,7 +60,7 @@
 
 ### 方式二：命令行一键向导
 
-克隆仓库后在项目根目录执行一行命令，即可在 30 秒内完成应用编译、助手部署、活跃 `tmux` 会话导入以及 Claude Code / Codex 配置无损合并（执行前可先跑 `python3 ./panebell.py setup --dry-run` 预览变更）：
+在 Mac 的终端中进入解压后的 `PaneBell` 文件夹或克隆的仓库根目录。根据使用场景任选下方一条命令，编译应用、安装助手、导入活跃的 `tmux` 目录，并合并检测到的 Claude Code 和 Codex CLI 设置。可先用 `python3 ./panebell.py setup --dry-run` 预览变更。
 
 ```sh
 # 仅在本机 Mac 运行 tmux：

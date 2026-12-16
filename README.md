@@ -4,9 +4,18 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Platform: macOS 13+](https://img.shields.io/badge/macOS-13%2B-black.svg)](#requirements)
 
-**[English](README.md) · [简体中文](README.zh-CN.md) · [Interactive Web Demo](https://llm4omics.github.io/panebell/)**
+**[English](README.md) · [简体中文](README.zh-CN.md)**
 
-**PaneBell** puts your local or remote `tmux` projects—and their requests for your attention—in the macOS menu bar. Click a project to jump straight back to its terminal pane. When a batch run or AI coding session finishes while your Mac is asleep or offline, its completion receipt is still waiting when you reconnect.
+**PaneBell** puts local and remote `tmux` windows in your Mac menu bar. Save a window preset, jump back to the exact pane that needs your approval, and catch up on completed tasks when you reconnect.
+
+**[▶ Watch the 49-second demo](https://llm4omics.github.io/panebell/#video)** · [Try it in your browser](https://llm4omics.github.io/panebell/) · [Download v0.2.0 (source ZIP)](https://github.com/llm4omics/panebell/releases/download/v0.2.0/PaneBell-source.zip)
+
+[![Save a Paper Planes preset and open the project from the menu bar. Watch the full walkthrough.](https://github.com/llm4omics/panebell/releases/download/v0.2.0/PaneBell-Preset.gif)](https://llm4omics.github.io/panebell/#video)
+
+Follow **Paper Planes** from its first window preset to a Claude Code prompt. When the Mac wakes up, return to the same pane to see all 12 tests pass. [Download the MP4](https://github.com/llm4omics/panebell/releases/download/v0.2.0/PaneBell-GitHub.mp4) · [English captions](https://github.com/llm4omics/panebell/releases/download/v0.2.0/PaneBell-GitHub.en.srt)
+
+<details>
+<summary>Explore the menu bar</summary>
 
 ```text
   Menu Bar:  [ PB · 2 ]
@@ -22,6 +31,8 @@
                ├── Manage presets… / Edit sessions…
                └── Refresh / Quit PaneBell
 ```
+
+</details>
 
 ## Why PaneBell?
 
@@ -42,7 +53,7 @@ flowchart LR
     Term <-->|"Independent client view"| Jobs
 ```
 
-## Try the 30-second demo (no setup required)
+## Try the built-in Mac demo (no setup required)
 
 On a Mac with Xcode Command Line Tools, run the built-in memory-only demo from this directory:
 
@@ -73,7 +84,7 @@ Copy and send this prompt to an agent running on your Mac:
 
 ### Option B: One-line setup wizard
 
-From a checkout on macOS, run one command to build `PaneBell.app`, install the host helper, import active `tmux` directories into `~/.config/panebell/config.json`, and losslessly merge detected Claude Code and Codex CLI configurations (preview first anytime with `python3 ./panebell.py setup --dry-run`):
+On macOS, open Terminal in the unzipped `PaneBell` folder or a checkout. Pick one command below to build `PaneBell.app`, install the host helper, import active `tmux` directories and merge detected Claude Code and Codex CLI settings. Preview the changes with `python3 ./panebell.py setup --dry-run`.
 
 ```sh
 # Local Mac tmux workflow:
